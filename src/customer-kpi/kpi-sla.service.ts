@@ -6,8 +6,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, In, Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import {
+  KpiSlaScreeningStatus,
   KpiSlaViolation,
   KpiSlaWaiveSource,
 } from './kpi-sla-violation.entity';
@@ -57,6 +58,17 @@ export class KpiSlaService {
     private readonly zaloApi: ZaloPythonApiClient,
   ) {}
 
+  /**
+   * ẩn row đang chờ AI; row AI đã loại chỉ hiện khi người dùng chủ động xem
+   * tab "Đã miễn trừ". NULL = dòng cũ trước tính năng, vẫn hiện bình thường.
+   */
+  private static screeningFilter(includeDismissed: boolean): string {
+    const hidden = includeDismissed
+      ? `'${KpiSlaScreeningStatus.PENDING}'`
+      : `'${KpiSlaScreeningStatus.PENDING}', '${KpiSlaScreeningStatus.DISMISSED}'`;
+    return `(v.screening_status IS NULL OR v.screening_status NOT IN (${hidden}))`;
+  }
+
   private normalizePeriod(period?: string): string {
     const value = period ?? vnToday().slice(0, 7);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) {
@@ -81,7 +93,8 @@ export class KpiSlaService {
 
     const qb = this.violationRepo
       .createQueryBuilder('v')
-      .where('v.period = :period', { period });
+      .where('v.period = :period', { period })
+      .andWhere(KpiSlaService.screeningFilter(query.status === 'waived'));
     if (query.saleId !== undefined) {
       qb.andWhere('v.sale_id = :saleId', { saleId: query.saleId });
     } else if (userIds !== undefined) {
@@ -204,6 +217,12 @@ export class KpiSlaService {
           first_inbound_content_type: preview?.contentType ?? null,
           first_inbound_sender_name: preview?.senderName ?? null,
           first_inbound_content_truncated: preview?.truncated ?? false,
+          screening_status: row.screening_status ?? null,
+          screening_category: row.screening_category ?? null,
+          screening_reason: row.screening_reason ?? null,
+          screening_confidence: row.screening_confidence ?? null,
+          screened_at: row.screened_at ?? null,
+          screening_model: row.screening_model ?? null,
         };
       }),
     };
@@ -510,9 +529,13 @@ export class KpiSlaService {
       this.scope.assertSaleInScope(query.saleId, userIds);
     }
 
-    const where: FindOptionsWhere<KpiSlaViolation> = { period };
+    const qb = this.violationRepo
+      .createQueryBuilder('v')
+      .where('v.period = :period', { period })
+      // pending chưa có quyết định, dismissed đã bị AI loại — cả hai không tính
+      .andWhere(KpiSlaService.screeningFilter(false));
     if (query.saleId !== undefined) {
-      where.sale_id = query.saleId;
+      qb.andWhere('v.sale_id = :saleId', { saleId: query.saleId });
     } else if (userIds !== undefined) {
       if (userIds.length === 0) {
         return {
@@ -523,13 +546,13 @@ export class KpiSlaService {
           sales: [],
         };
       }
-      where.sale_id = In(userIds);
+      qb.andWhere('v.sale_id IN (:...userIds)', { userIds });
     }
 
-    const rows = await this.violationRepo.find({
-      where,
-      order: { sale_id: 'ASC', inbound_time: 'DESC' },
-    });
+    const rows = await qb
+      .orderBy('v.sale_id', 'ASC')
+      .addOrderBy('v.inbound_time', 'DESC')
+      .getMany();
     const bySale = new Map<
       number,
       {
@@ -598,9 +621,13 @@ export class KpiSlaService {
   }> {
     const normalized = this.normalizePeriod(period);
     const [violationCount, waivedCount] = await Promise.all([
-      this.violationRepo.count({
-        where: { sale_id: saleId, period: normalized, is_waived: false },
-      }),
+      this.violationRepo
+        .createQueryBuilder('v')
+        .where('v.sale_id = :saleId', { saleId })
+        .andWhere('v.period = :period', { period: normalized })
+        .andWhere('v.is_waived = :waived', { waived: false })
+        .andWhere(KpiSlaService.screeningFilter(false))
+        .getCount(),
       this.violationRepo.count({
         where: { sale_id: saleId, period: normalized, is_waived: true },
       }),
@@ -633,6 +660,7 @@ export class KpiSlaService {
       .andWhere('v.inbound_time >= :from', { from: `${from} 00:00:00` })
       .andWhere('v.inbound_time <= :to', { to: `${to} 23:59:59` })
       .andWhere('v.is_waived = :waived', { waived: false })
+      .andWhere(KpiSlaService.screeningFilter(false))
       .groupBy('v.sale_id')
       .getRawMany<{ saleId: number | string; count: string }>();
     for (const row of rows) {

@@ -8,10 +8,23 @@ import {
 } from 'typeorm';
 import { KpiSlaResponseType } from './kpi-sla-interval.entity';
 
-/** Nguồn miễn vi phạm: duyệt khiếu nại hay admin hủy thủ công. */
+/** Nguồn miễn vi phạm: duyệt khiếu nại, admin hủy, hoặc AI tự loại. */
 export enum KpiSlaWaiveSource {
   APPEAL = 'appeal',
   ADMIN = 'admin',
+  AI = 'ai',
+}
+
+/**
+ * Trạng thái sàng lọc AI. `pending` bị ẩn khỏi UI/KPI; `dismissed` cũng bị ẩn
+ * khỏi danh sách mặc định nhưng vẫn xem được trong tab "Đã miễn trừ" để audit.
+ * NULL = dòng cũ trước khi có tính năng — vẫn hiển thị bình thường.
+ */
+export enum KpiSlaScreeningStatus {
+  PENDING = 'pending',
+  CONFIRMED = 'confirmed',
+  DISMISSED = 'dismissed',
+  ERROR = 'error',
 }
 
 /**
@@ -27,6 +40,7 @@ export enum KpiSlaWaiveSource {
 })
 @Index('idx_kpi_sla_violation_sale_period', ['sale_id', 'period'])
 @Index('idx_kpi_sla_violation_customer', ['customer_code'])
+@Index('idx_kpi_sla_violation_screening', ['screening_status', 'created_at'])
 export class KpiSlaViolation {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: number;
@@ -86,6 +100,31 @@ export class KpiSlaViolation {
 
   @Column({ type: 'datetime', nullable: true })
   waived_at: Date | null;
+
+  @Column({
+    type: 'enum',
+    enum: KpiSlaScreeningStatus,
+    nullable: true,
+  })
+  screening_status: KpiSlaScreeningStatus | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  screening_category: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  screening_reason: string | null;
+
+  @Column({ type: 'decimal', precision: 5, scale: 4, nullable: true })
+  screening_confidence: string | null;
+
+  @Column({ type: 'tinyint', default: 0 })
+  screening_attempts: number;
+
+  @Column({ type: 'datetime', nullable: true })
+  screened_at: Date | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  screening_model: string | null;
 
   @CreateDateColumn()
   created_at: Date;
