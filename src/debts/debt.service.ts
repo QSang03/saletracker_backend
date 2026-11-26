@@ -8,6 +8,9 @@ import { Department } from '../departments/department.entity';
 import { Request } from 'express';
 import { DebtStatistic } from 'src/debt_statistics/debt_statistic.entity';
 import { DebtImportBackup } from './debt_import_backups.entity';
+import { SystemConfig } from '../system_config/system_config.entity';
+
+const DEBT_IMPORT_COMPLETED_AT_CONFIG = 'debt_import_completed_at';
 
 @Injectable()
 export class DebtService {
@@ -24,6 +27,40 @@ export class DebtService {
     private readonly debtImportBackupRepo: Repository<DebtImportBackup>,
     private readonly dataSource: DataSource,
   ) {}
+
+  /**
+   * Cập nhật mốc import công nợ để job báo nợ Python biết đã có dữ liệu mới.
+   * Giá trị rỗng dùng khi rollback để job tiếp tục bị khóa.
+   */
+  private async setDebtImportCompletedAt(value: string): Promise<void> {
+    const configRepo = this.dataSource.getRepository(SystemConfig);
+    let config = await configRepo.findOne({
+      where: { name: DEBT_IMPORT_COMPLETED_AT_CONFIG },
+    });
+
+    if (!config) {
+      config = configRepo.create({
+        name: DEBT_IMPORT_COMPLETED_AT_CONFIG,
+        display_name: 'Debt Import Completed At (YYYY-MM-DD HH:MM:SS)',
+        value,
+        type: 'text',
+        section: 'debt',
+        status: 1,
+      });
+    } else {
+      config.value = value;
+    }
+
+    await configRepo.save(config);
+  }
+
+  private formatImportTimestamp(date: Date = new Date()): string {
+    const pad = (part: number) => part.toString().padStart(2, '0');
+    return (
+      `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+      `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    );
+  }
 
   async findAll(query: any = {}, currentUser?: User, page = 1, pageSize = 10) {
     const roleNames = (currentUser?.roles || []).map((r: any) =>
@@ -220,7 +257,7 @@ export class DebtService {
     const import_session_id = this.generateImportSessionId();
 
     // Sử dụng transaction để đảm bảo an toàn dữ liệu
-    return await this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const debtRepo = manager.getRepository(Debt);
       const debtStatisticRepo = manager.getRepository(DebtStatistic);
       const debtConfigRepo = manager.getRepository(DebtConfig);
@@ -572,6 +609,11 @@ export class DebtService {
         import_session_id,
       };
     });
+
+    // Transaction đã commit: mở khóa job báo nợ với dữ liệu vừa import.
+    await this.setDebtImportCompletedAt(this.formatImportTimestamp());
+
+    return result;
   }
 
   private parseExcelDate(value: any): string | null {
@@ -1229,7 +1271,7 @@ export class DebtService {
 
   // Rollback một session import
   async rollbackImport(sessionId: string) {
-    return await this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const debtRepo = manager.getRepository(Debt);
       const debtStatisticRepo = manager.getRepository(DebtStatistic);
       const backupRepo = manager.getRepository(DebtImportBackup);
@@ -1394,5 +1436,10 @@ export class DebtService {
         message: `Đã rollback thành công ${rollbackCount} bản ghi từ session ${sessionId}`,
       };
     });
+
+    // Dữ liệu đã quay lại trước import: khóa job báo nợ cho đến lần import sau.
+    await this.setDebtImportCompletedAt('');
+
+    return result;
   }
 }
