@@ -1,3 +1,18 @@
+import * as fs from 'fs';
+
+/**
+ * Multer dùng memory storage thì có `buffer`, disk storage thì chỉ có `path`.
+ * Đọc được cả hai để không phụ thuộc vào cấu hình Multer toàn cục.
+ */
+export function readUploadedFileBuffer(file: {
+  buffer?: Buffer | null;
+  path?: string;
+}): Buffer {
+  if (file?.buffer?.length) return file.buffer;
+  if (file?.path) return fs.readFileSync(file.path);
+  throw new Error('File upload không có nội dung (buffer và path đều rỗng)');
+}
+
 /**
  * Multer/busboy đọc header `filename` của request multipart dạng latin1, nên
  * tên file tiếng Việt gửi UTF-8 bị vỡ thành mojibake

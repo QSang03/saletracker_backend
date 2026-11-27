@@ -19,6 +19,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { readUploadedFileBuffer } from '../common/utils/upload-file-name';
 import { AuthGuard } from '@nestjs/passport';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { Permission } from '../common/guards/permission.decorator';
@@ -394,7 +395,7 @@ export class AutoGreetingController {
       }
 
       try {
-        await workbook.xlsx.load(file.buffer as any);
+        await workbook.xlsx.load(readUploadedFileBuffer(file) as any);
 
         worksheet = workbook.getWorksheet(1);
         if (!worksheet) {

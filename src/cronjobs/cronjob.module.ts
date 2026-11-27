@@ -35,6 +35,7 @@ import { ActivityLog } from '../activity-logs/activity-log.entity';
 import { ActivityLogCleanupCronjobService } from './activity-log-cleanup.cronjob.service';
 import { DbAnalyzeCronjobService } from './db-analyze.cronjob.service';
 import { SaleQuoteModule } from '../sale-quotes/sale-quote.module';
+import { DebtImportFilesCleanupCronjobService } from './debt-import-files-cleanup.cronjob.service';
 
 @Module({
   imports: [
@@ -78,6 +79,7 @@ import { SaleQuoteModule } from '../sale-quotes/sale-quote.module';
     CampaignCleanupCronjobService,
     ActivityLogCleanupCronjobService,
     DbAnalyzeCronjobService,
+    DebtImportFilesCleanupCronjobService,
   ],
   exports: [
     CronjobService,
@@ -91,6 +93,7 @@ import { SaleQuoteModule } from '../sale-quotes/sale-quote.module';
     CampaignCleanupCronjobService,
     ActivityLogCleanupCronjobService,
     DbAnalyzeCronjobService,
+    DebtImportFilesCleanupCronjobService,
   ],
 })
 export class CronjobModule {}

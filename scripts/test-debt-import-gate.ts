@@ -1,6 +1,10 @@
 import 'reflect-metadata';
 import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { DebtService } from '../src/debts/debt.service';
+import { readUploadedFileBuffer } from '../src/common/utils/upload-file-name';
 
 const CONFIG_NAME = 'debt_import_completed_at';
 
@@ -78,6 +82,24 @@ function makeService(dataSource: any): DebtService {
       new Date(2026, 10, 26, 10, 47, 39),
     );
     assert.equal(stamp, '2026-11-26 10:47:39');
+  }
+
+  {
+    // Fallback disk storage: chỉ có path, không có buffer.
+    const tempPath = path.join(os.tmpdir(), `debt-gate-test-${Date.now()}.xlsx`);
+    fs.writeFileSync(tempPath, Buffer.from('from-disk'));
+    try {
+      assert.equal(
+        readUploadedFileBuffer({ path: tempPath }).toString(),
+        'from-disk',
+      );
+      assert.equal(
+        readUploadedFileBuffer({ buffer: Buffer.from('from-memory') }).toString(),
+        'from-memory',
+      );
+    } finally {
+      fs.unlinkSync(tempPath);
+    }
   }
 
   console.log('✅ test-debt-import-gate: tất cả assertion đã pass');

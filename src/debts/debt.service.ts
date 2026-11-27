@@ -9,8 +9,18 @@ import { Request } from 'express';
 import { DebtStatistic } from 'src/debt_statistics/debt_statistic.entity';
 import { DebtImportBackup } from './debt_import_backups.entity';
 import { SystemConfig } from '../system_config/system_config.entity';
-
-const DEBT_IMPORT_COMPLETED_AT_CONFIG = 'debt_import_completed_at';
+import {
+  DebtImportSession,
+  DEBT_IMPORT_APPLIED,
+  DEBT_IMPORT_ROLLED_BACK,
+} from './debt-import-session.entity';
+import {
+  DEBT_IMPORT_COMPLETED_AT_CONFIG,
+  DEBT_IMPORT_UPLOAD_DIR,
+} from './debt-import.constants';
+import { decodeUploadedFileName } from '../common/utils/upload-file-name';
+import * as fs from 'fs';
+import * as path from 'path';
 
 @Injectable()
 export class DebtService {
@@ -60,6 +70,24 @@ export class DebtService {
       `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
       `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
     );
+  }
+
+  private saveImportedFile(sessionId: string, buffer?: Buffer): string | null {
+    if (!buffer?.length) return null;
+    const dir = path.resolve(process.cwd(), DEBT_IMPORT_UPLOAD_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    const fileName = `${sessionId}.xlsx`;
+    fs.writeFileSync(path.join(dir, fileName), buffer);
+    return `${DEBT_IMPORT_UPLOAD_DIR}/${fileName}`;
+  }
+
+  private removeImportedFile(filePath?: string | null): void {
+    if (!filePath) return;
+    try {
+      fs.unlinkSync(path.resolve(process.cwd(), filePath));
+    } catch {
+      // File đã bị cron dọn hoặc không tồn tại — bỏ qua.
+    }
   }
 
   async findAll(query: any = {}, currentUser?: User, page = 1, pageSize = 10) {
@@ -236,11 +264,17 @@ export class DebtService {
     const hour = now.getHours().toString().padStart(2, '0');
     const minute = now.getMinutes().toString().padStart(2, '0');
     const second = now.getSeconds().toString().padStart(2, '0');
+    const millis = now.getMilliseconds().toString().padStart(3, '0');
 
-    return `import_${day}_${month}_${year}_${hour}${minute}${second}`;
+    // Thêm mili-giây để tránh trùng unique key khi import 2 lần trong 1 giây.
+    return `import_${day}_${month}_${year}_${hour}${minute}${second}${millis}`;
   }
 
-  async importExcelRows(rows: any[], userId?: number) {
+  async importExcelRows(
+    rows: any[],
+    userId?: number,
+    fileMeta?: { buffer?: Buffer; originalName?: string },
+  ) {
     type ImportResult = { row: number; error?: string; success?: boolean };
     const errors: ImportResult[] = [];
     const imported: ImportResult[] = [];
@@ -255,6 +289,16 @@ export class DebtService {
 
     // Tạo import session ID
     const import_session_id = this.generateImportSessionId();
+    const originalName = fileMeta?.originalName
+      ? decodeUploadedFileName(fileMeta.originalName)
+      : null;
+    // Lưu file là tính năng phụ: lỗi đĩa không được làm hỏng lần import.
+    let filePath: string | null = null;
+    try {
+      filePath = this.saveImportedFile(import_session_id, fileMeta?.buffer);
+    } catch (error) {
+      console.error('Không lưu được file upload công nợ, vẫn tiếp tục import:', error);
+    }
 
     // Sử dụng transaction để đảm bảo an toàn dữ liệu
     const result = await this.dataSource.transaction(async (manager) => {
@@ -608,10 +652,41 @@ export class DebtService {
         errors: errorResults,
         import_session_id,
       };
+    }).catch((error) => {
+      // Import không commit được → xóa file vừa ghi để không để lại rác.
+      this.removeImportedFile(filePath);
+      throw error;
     });
 
+    // Ghi audit SAU khi đã commit: lỗi audit không làm hỏng import.
+    // Lịch sử vẫn đọc được từ debt_import_backups nếu bảng audit chưa có.
+    try {
+      const auditRepo = this.dataSource.getRepository(DebtImportSession);
+      await auditRepo.save(
+        auditRepo.create({
+          import_session_id,
+          file_path: filePath,
+          original_name: originalName,
+          total_rows: rows.length,
+          imported_count: result.imported?.length ?? 0,
+          error_count: result.errors?.length ?? 0,
+          status: DEBT_IMPORT_APPLIED,
+          created_by: userId ?? null,
+          rolled_back_at: null,
+          rolled_back_by: null,
+          file_deleted_at: null,
+        }),
+      );
+    } catch (error) {
+      console.error('Không ghi được audit import công nợ:', error);
+    }
+
     // Transaction đã commit: mở khóa job báo nợ với dữ liệu vừa import.
-    await this.setDebtImportCompletedAt(this.formatImportTimestamp());
+    try {
+      await this.setDebtImportCompletedAt(this.formatImportTimestamp());
+    } catch (error) {
+      console.error('Không cập nhật được mốc import công nợ:', error);
+    }
 
     return result;
   }
@@ -1235,11 +1310,63 @@ export class DebtService {
       .sort((a, b) => b.collectionRate - a.collectionRate);
   }
 
-  // Lấy danh sách các session import trong ngày
+  // Lấy danh sách các session import trong ngày (kể cả session đã rollback)
   async getImportHistory(date?: string) {
     const filterDate = date || new Date().toISOString().slice(0, 10);
 
-    const sessions = await this.debtImportBackupRepo
+    let sessions: DebtImportSession[] = [];
+    try {
+      sessions = await this.dataSource
+        .getRepository(DebtImportSession)
+        .createQueryBuilder('session')
+        .leftJoinAndSelect('session.createdBy', 'user')
+        .where('DATE(session.created_at) = :date', { date: filterDate })
+        .orderBy('session.created_at', 'DESC')
+        .getMany();
+    } catch (error) {
+      // Bảng audit chưa tồn tại → vẫn dùng nguồn cũ (debt_import_backups).
+      console.error('Không đọc được audit import công nợ:', error);
+    }
+
+    const history: Array<{
+      import_session_id: string;
+      created_at: Date;
+      total_records: number;
+      imported_count: number | null;
+      error_count: number | null;
+      status: string;
+      original_name: string | null;
+      file_path: string | null;
+      file_deleted_at: Date | null;
+      rolled_back_at: Date | null;
+      user: {
+        id: number | null;
+        fullName: string;
+        username: string | null;
+      };
+    }> = sessions.map((session) => ({
+      import_session_id: session.import_session_id,
+      created_at: session.created_at,
+      total_records: session.total_rows,
+      imported_count: session.imported_count,
+      error_count: session.error_count,
+      status: session.status,
+      original_name: session.original_name,
+      file_path: session.file_path,
+      file_deleted_at: session.file_deleted_at,
+      rolled_back_at: session.rolled_back_at,
+      user: session.createdBy
+        ? {
+            id: session.createdBy.id,
+            fullName: session.createdBy.fullName ?? 'Không xác định',
+            username: session.createdBy.username ?? null,
+          }
+        : { id: null, fullName: 'Không xác định', username: null },
+    }));
+
+    // Fallback cho lần import trước khi có bảng audit: vẫn hiện để rollback được.
+    const known = new Set(history.map((item) => item.import_session_id));
+    const legacy = await this.debtImportBackupRepo
       .createQueryBuilder('backup')
       .leftJoinAndSelect('backup.user', 'user')
       .select([
@@ -1251,30 +1378,59 @@ export class DebtService {
         'user.username as username',
       ])
       .where('DATE(backup.created_at) = :date', { date: filterDate })
-      .groupBy(
-        'backup.import_session_id, user.id, user.fullName, user.username',
-      )
+      .groupBy('backup.import_session_id, user.id, user.fullName, user.username')
       .orderBy('MIN(backup.created_at)', 'DESC')
       .getRawMany();
 
-    return sessions.map((session) => ({
-      import_session_id: session.backup_import_session_id,
-      created_at: session.created_at,
-      total_records: parseInt(session.total_records),
-      user: {
-        id: session.user_id,
-        fullName: session.user_full_name,
-        username: session.username,
-      },
-    }));
+    for (const item of legacy) {
+      const id = item.backup_import_session_id;
+      if (!id || known.has(id)) continue;
+      known.add(id);
+      history.push({
+        import_session_id: id,
+        created_at: item.created_at,
+        total_records: parseInt(item.total_records, 10),
+        imported_count: null,
+        error_count: null,
+        status: 'applied',
+        original_name: null,
+        file_path: null,
+        file_deleted_at: null,
+        rolled_back_at: null,
+        user: {
+          id: item.user_id,
+          fullName: item.user_full_name,
+          username: item.username,
+        },
+      });
+    }
+
+    return history.sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    );
   }
 
   // Rollback một session import
-  async rollbackImport(sessionId: string) {
+  async rollbackImport(sessionId: string, userId?: number) {
     const result = await this.dataSource.transaction(async (manager) => {
       const debtRepo = manager.getRepository(Debt);
       const debtStatisticRepo = manager.getRepository(DebtStatistic);
       const backupRepo = manager.getRepository(DebtImportBackup);
+      const importSessionRepo = manager.getRepository(DebtImportSession);
+
+      // Đọc audit là tính năng phụ: lỗi vẫn rollback theo backup như cũ.
+      let session: DebtImportSession | null = null;
+      try {
+        session = await importSessionRepo.findOne({
+          where: { import_session_id: sessionId },
+        });
+      } catch (error) {
+        console.error('Không đọc được audit session, rollback theo backup:', error);
+      }
+      if (session?.status === DEBT_IMPORT_ROLLED_BACK) {
+        throw new BadRequestException(`Session ${sessionId} đã được rollback`);
+      }
 
       // Lấy tất cả backup records của session này
       const backups = await backupRepo.find({
@@ -1425,8 +1581,21 @@ export class DebtService {
         }
       }
 
-      // Xóa các bản ghi backup sau khi rollback thành công
-      await backupRepo.delete({ import_session_id: sessionId });
+      // Có audit → giữ backup để đối chiếu, chỉ đánh dấu session.
+      // Không có audit (session cũ/lỗi bảng) → giữ đúng hành vi cũ là xóa backup,
+      // để lần rollback thứ 2 vẫn bị chặn như trước.
+      if (session) {
+        try {
+          session.status = DEBT_IMPORT_ROLLED_BACK;
+          session.rolled_back_at = new Date();
+          session.rolled_back_by = userId ?? null;
+          await importSessionRepo.save(session);
+        } catch (error) {
+          console.error('Không cập nhật được audit sau rollback:', error);
+        }
+      } else {
+        await backupRepo.delete({ import_session_id: sessionId });
+      }
 
       return {
         success: true,
@@ -1438,7 +1607,12 @@ export class DebtService {
     });
 
     // Dữ liệu đã quay lại trước import: khóa job báo nợ cho đến lần import sau.
-    await this.setDebtImportCompletedAt('');
+    // Lỗi ở bước này không được trả về lỗi cho user vì rollback đã thành công.
+    try {
+      await this.setDebtImportCompletedAt('');
+    } catch (error) {
+      console.error('Không cập nhật được mốc import sau rollback:', error);
+    }
 
     return result;
   }

@@ -5,6 +5,7 @@ import * as ExcelJS from 'exceljs';
 import { employeeCodeOfLabel, saleNameOfLabel } from './nkm-label';
 import { NkmSaleMap } from './nkm-sale-map.entity';
 import { NkmGroupMap } from './nkm-group-map.entity';
+import { readUploadedFileBuffer } from '../common/utils/upload-file-name';
 
 /**
  * Bảng tra mã NKM ↔ hệ thống (thiết kế §3.1).
@@ -98,7 +99,7 @@ export class NkmMappingService {
   }> {
     const workbook = new ExcelJS.Workbook();
     try {
-      await workbook.xlsx.load(file.buffer as any);
+      await workbook.xlsx.load(readUploadedFileBuffer(file) as any);
     } catch {
       throw new BadRequestException(
         'Không đọc được file Excel — kiểm tra lại file bảng tra mã',

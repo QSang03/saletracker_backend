@@ -10,6 +10,7 @@ import { CampaignCustomerMap } from '../campaign_customer_map/campaign_customer_
 import { Campaign } from '../campaigns/campaign.entity';
 import { User } from '../users/user.entity';
 import * as ExcelJS from 'exceljs';
+import { readUploadedFileBuffer } from '../common/utils/upload-file-name';
 
 export interface CustomerImportData {
   phone_number: string;
@@ -149,7 +150,7 @@ export class CampaignCustomerService {
       }
 
       const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(file.buffer as any);
+      await workbook.xlsx.load(readUploadedFileBuffer(file) as any);
 
       const worksheet = workbook.getWorksheet(1);
       if (!worksheet) {

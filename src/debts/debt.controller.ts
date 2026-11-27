@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { DebtService } from './debt.service';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { readUploadedFileBuffer } from '../common/utils/upload-file-name';
 import * as ExcelJS from 'exceljs';
 import { UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -157,11 +158,14 @@ export class DebtController {
 
   @Post('import-rollback')
   @Permission('cong-no', 'delete')
-  async rollbackImport(@Body('import_session_id') sessionId: string) {
+  async rollbackImport(
+    @Body('import_session_id') sessionId: string,
+    @Req() req: any,
+  ) {
     if (!sessionId) {
       throw new BadRequestException('import_session_id là bắt buộc');
     }
-    return this.debtService.rollbackImport(sessionId);
+    return this.debtService.rollbackImport(sessionId, req.user?.id);
   }
 
   @Get(':id')
@@ -202,8 +206,9 @@ export class DebtController {
     @Req() req: any,
   ) {
     if (!file) throw new BadRequestException('No file uploaded');
+    const buffer = readUploadedFileBuffer(file);
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(file.buffer as any);
+    await workbook.xlsx.load(buffer as any);
     const worksheet = workbook.worksheets[0];
     const rows: Record<string, any>[] = [];
     worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
@@ -216,7 +221,10 @@ export class DebtController {
     });
 
     const userId = req.user?.id;
-    return this.debtService.importExcelRows(rows, userId);
+    return this.debtService.importExcelRows(rows, userId, {
+      buffer,
+      originalName: file.originalname,
+    });
   }
 
   @Post('update-pay-later')

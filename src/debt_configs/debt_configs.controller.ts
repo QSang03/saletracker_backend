@@ -19,6 +19,7 @@ import { DebtConfig } from './debt_configs.entity';
 import { Permission } from '../common/guards/permission.decorator';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { readUploadedFileBuffer } from '../common/utils/upload-file-name';
 
 @Controller('debt-configs')
 @UseGuards(AuthGuard('jwt'), PermissionGuard)
@@ -158,7 +159,7 @@ export class DebtConfigController {
     }
     // Đọc file excel, parse rows
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(file.buffer as any);
+    await workbook.xlsx.load(readUploadedFileBuffer(file) as any);
     const worksheet = workbook.worksheets[0];
     const rows: Record<string, any>[] = [];
     worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
