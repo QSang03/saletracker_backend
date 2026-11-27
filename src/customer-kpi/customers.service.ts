@@ -443,19 +443,16 @@ export class CustomersService {
       linkCounts.map((r) => [Number(r.assignment_id), Number(r.link_count)]),
     );
 
-    // Kiểm tra từng cặp (sale_id, groupId) xem sale đó có đồng thời cả MẸ và CON hay không.
-    // Điều kiện ghép mẹ-con: phải khớp cả saleId VÀ groupId, tức cùng một sale
-    // phải được phân công cả khách MẸ và ít nhất một khách CON.
+    // Số khách KHÁC NHAU trong từng nhóm ở phạm vi sale — dùng cho badge và
+    // quyết định trả `group`. Nhóm ghép theo (sale_id, groupId), không cần
+    // kiểm tra đủ cặp MẸ/CON: nhóm vẫn hiện khi sale chỉ có CON.
     const saleIdsInPage = [...new Set(assignments.map((a) => a.sale_id))];
     const groupIds = [
       ...new Set(
         assignments.map((a) => a.customer.parent_customer_id ?? a.customer.id),
       ),
     ];
-    const saleGroupStatsMap = new Map<
-      string,
-      { size: number; hasMother: boolean; hasChild: boolean }
-    >();
+    const saleGroupStatsMap = new Map<string, { size: number }>();
     if (saleIdsInPage.length > 0 && groupIds.length > 0) {
       const statsRows = await this.assignmentRepo
         .createQueryBuilder('ga')
@@ -463,14 +460,6 @@ export class CustomersService {
         .select('ga.sale_id', 'saleId')
         .addSelect('COALESCE(gc.parent_customer_id, gc.id)', 'groupId')
         .addSelect('COUNT(DISTINCT ga.customer_id)', 'customerCount')
-        .addSelect(
-          'SUM(CASE WHEN gc.parent_customer_id IS NULL THEN 1 ELSE 0 END)',
-          'motherCount',
-        )
-        .addSelect(
-          'SUM(CASE WHEN gc.parent_customer_id IS NOT NULL THEN 1 ELSE 0 END)',
-          'childCount',
-        )
         .where('ga.sale_id IN (:...saleIdsInPage)', { saleIdsInPage })
         .andWhere('gc.status != :deleted', { deleted: CustomerStatus.DELETED })
         .andWhere(
@@ -483,17 +472,11 @@ export class CustomersService {
           saleId: number | string;
           groupId: number | string;
           customerCount: string;
-          motherCount: string;
-          childCount: string;
         }>();
       for (const row of statsRows) {
         const key = `${row.saleId}_${row.groupId}`;
-        const motherCount = Number(row.motherCount) || 0;
-        const childCount = Number(row.childCount) || 0;
         saleGroupStatsMap.set(key, {
           size: Number(row.customerCount) || 0,
-          hasMother: motherCount > 0,
-          hasChild: childCount > 0,
         });
       }
     }
@@ -504,12 +487,13 @@ export class CustomersService {
       const parentCustomerId = a.customer.parent_customer_id ?? null;
       const groupId = parentCustomerId ?? a.customer.id;
       const groupStats = saleGroupStatsMap.get(`${a.sale_id}_${groupId}`);
-      // Chỉ ghép mẹ-con khi cùng sale đó có CẢ MẸ VÀ CON (hasMother && hasChild)
+      // Khách gộp: trả group khi dòng là CON hoặc nhóm có >1 khách. Từ
+      // 27/11/2026 nhóm vẫn tính là MỘT khách kể cả khi sale chỉ có CON (MẸ
+      // không được phân công) — badge CON cần hiện để FE hiểu số đếm.
+      // Khách đứng riêng (không parent, nhóm 1 khách) → group = null.
       const isGroupedInSale = Boolean(
-        groupStats && groupStats.hasMother && groupStats.hasChild,
+        groupStats && (parentCustomerId != null || groupStats.size > 1),
       );
-      // Khách đứng riêng hoặc sale chỉ có riêng Mẹ hoặc riêng Con → không trả group để FE
-      // không hiện badge MẸ/CON hoặc đường phân cách nhóm.
       const groupInfo = isGroupedInSale
         ? {
             id: groupId,
@@ -570,7 +554,8 @@ export class CustomersService {
       order: { created_at: 'DESC' },
     });
 
-    // Nhóm khách gộp: chỉ ghép khi sale này có cả MẸ và CON
+    // Nhóm khách gộp: nhóm vẫn hiện khi sale chỉ có CON (MẸ không được phân
+    // công) — cùng quy ước đếm 1 khách của báo cáo KPI từ 27/11/2026.
     const parentCustomerId = assignment.customer.parent_customer_id ?? null;
     const groupId = parentCustomerId ?? assignment.customer.id;
     const saleAssignments = await this.assignmentRepo.find({
@@ -587,20 +572,15 @@ export class CustomersService {
       }
     }
     const saleGroupCustomers = Array.from(groupCustomerMap.values());
-    const hasMother = saleGroupCustomers.some(
-      (c) => c.parent_customer_id == null,
-    );
-    const hasChild = saleGroupCustomers.some(
-      (c) => c.parent_customer_id != null,
-    );
-    const isGrouped = hasMother && hasChild;
+    // CON luôn hiện nhóm; khách không parent chỉ hiện nhóm khi nhóm >1 khách.
+    // (MẸ đứng riêng một mình giữ group = null như cũ.)
+    const isGrouped = parentCustomerId != null || saleGroupCustomers.length > 1;
 
     const group = isGrouped
       ? {
           id: groupId,
           parentCustomerId,
-          parentCustomerCode:
-            assignment.customer.parent?.customer_code ?? null,
+          parentCustomerCode: assignment.customer.parent?.customer_code ?? null,
           role: groupRoleOf(
             parentCustomerId,
             assignment.customer.customer_role,

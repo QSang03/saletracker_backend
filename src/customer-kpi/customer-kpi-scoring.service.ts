@@ -6,6 +6,7 @@ import {
   ScoringMode,
 } from './kpi-definition.entity';
 import { FiscalQuarter } from './nkm-fiscal';
+import { normalizeGroupTier, resolveGroupTier } from './kpi-group-count';
 
 /**
  * Engine chấm điểm KPI — tính LÚC ĐỌC (thiết kế mục 5.3): sửa tiêu chí trên
@@ -69,9 +70,7 @@ export const SUGGESTION_NON_GAP_DAYS = 7;
  * Ngày sale offline (`zalo_linked = false`) không tính vào khoảng im lặng.
  */
 export type CareSuggestionReason =
-  | 'chua_phan_hoi'
-  | 'key_chua_lien_lac'
-  | 'non_don_moi_chua_cham';
+  'chua_phan_hoi' | 'key_chua_lien_lac' | 'non_don_moi_chua_cham';
 
 /** Các lý do gợi ý CHĂM SÓC — chỉ nhóm này tham gia tiêu chí 5. */
 export const CARE_SUGGESTION_REASONS: readonly CareSuggestionReason[] = [
@@ -336,6 +335,14 @@ export interface RevenueCustomerInput {
    * `quantity = 0` nhưng `reached = true` nhờ MẸ. Mặc định = `quantity > 0`.
    */
   reached?: boolean;
+  /**
+   * Nhóm khách gộp: `parent_customer_id ?? customerId`. Bỏ trống = mỗi dòng
+   * một khách (dữ liệu cũ/test). Từ 27/11/2026 số đếm "Khách KEY x/y" tính
+   * theo NHÓM, không theo từng mã.
+   */
+  groupId?: number | null;
+  /** Dòng của MẸ (`parent_customer_id == null`) — chọn tier đại diện nhóm. */
+  isMother?: boolean;
 }
 
 /** Dữ liệu cần cho adapter doanh số cấp SALE. */
@@ -516,40 +523,99 @@ export interface RevenueRollup {
   nonCustomers: { reached: number; total: number };
 }
 
+const revenueTierRank = (tier: string | null | undefined): number => {
+  const normalized = normalizeGroupTier(tier);
+  return normalized === 'KEY' ? 2 : normalized === 'NON' ? 1 : 0;
+};
+
 /**
  * Gộp doanh thu một tập khách thành một dòng bảng phân phối — dùng cho đầu bảng
  * cấp sale, hàng tổng cấp nhóm và hàng tổng công ty nên cả ba cấp luôn khớp
  * nhau. Cấp nhóm/công ty CỘNG DỒN các sale nên doanh thu không bị trùng (lấy
- * theo `slpCode` từng sale); riêng đếm khách theo quan hệ PHÂN CÔNG nên khách
- * thuộc nhiều phòng bị đếm ở cả hai phòng — FE cần ghi chú cho khỏi hiểu nhầm.
+ * theo `slpCode` từng sale).
+ *
+ * Đếm khách từ 27/11/2026:
+ * - Một NHÓM gộp (MẸ + CON) chỉ là MỘT khách trong "Khách KEY x/y".
+ * - Tier đại diện nhóm: tier của MẸ; không có MẸ trong sale thì tier mạnh nhất.
+ * - Cùng một khách ở hai phòng ban trong cùng sale cũng chỉ đếm/cộng tiền một
+ *   lần (doanh thu NKM gắn với customer_code, không gắn phòng ban).
+ * - Tiền KHÔNG gộp theo nhóm: vẫn cộng theo từng customer_code, chỉ bỏ dòng
+ *   trùng customer_id.
  */
 export const rollupRevenue = (
   customers: RevenueCustomerInput[],
 ): RevenueRollup => {
-  const tierOf = (row: RevenueCustomerInput) => (row.tier ?? '').toUpperCase();
-  const keyRows = customers.filter((row) => tierOf(row) === 'KEY');
-  const nonRows = customers.filter((row) => tierOf(row) === 'NON');
-  const sumOf = (rows: RevenueCustomerInput[]) =>
-    rows.reduce((acc, row) => acc + row.lineTotal, 0);
-  const dsoKey = sumOf(keyRows);
-  const dsoNon = sumOf(nonRows);
+  // Một dòng cho mỗi customer_id — trùng customer_id (2 phòng ban cùng sale)
+  // giữ dòng tier mạnh hơn để không cộng tiền hai lần.
+  const byCustomerId = new Map<number, RevenueCustomerInput>();
+  const uniqueCustomers: RevenueCustomerInput[] = [];
+  for (const row of customers) {
+    const customerId = Number(row.customerId);
+    if (!Number.isFinite(customerId) || customerId <= 0) {
+      uniqueCustomers.push(row);
+      continue;
+    }
+    const current = byCustomerId.get(customerId);
+    if (!current) {
+      byCustomerId.set(customerId, row);
+      continue;
+    }
+    if (revenueTierRank(row.tier) > revenueTierRank(current.tier)) {
+      byCustomerId.set(customerId, row);
+    }
+  }
+  uniqueCustomers.push(...byCustomerId.values());
+
+  const tierOf = (row: RevenueCustomerInput) => normalizeGroupTier(row.tier);
+  const sumOf = (tier: 'KEY' | 'NON') =>
+    uniqueCustomers
+      .filter((row) => tierOf(row) === tier)
+      .reduce((acc, row) => acc + row.lineTotal, 0);
+  const dsoKey = sumOf('KEY');
+  const dsoNon = sumOf('NON');
   const total = dsoKey + dsoNon;
+
+  // Đếm khách theo NHÓM (groupId ?? customerId).
+  const groups = new Map<string, RevenueCustomerInput[]>();
+  for (const row of uniqueCustomers) {
+    const groupId = row.groupId ?? row.customerId;
+    const key = String(groupId);
+    const members = groups.get(key) ?? [];
+    members.push(row);
+    groups.set(key, members);
+  }
+  const getters = {
+    tier: (row: RevenueCustomerInput) => row.tier,
+    isMother: (row: RevenueCustomerInput) => Boolean(row.isMother),
+  };
+  const groupRows = [...groups.values()].map((members) => ({
+    tier: resolveGroupTier(members, getters),
+    members,
+  }));
+  const countOf = (tier: 'KEY' | 'NON') => {
+    const matched = groupRows.filter((group) => group.tier === tier);
+    return {
+      // `reached` là cờ đã gộp nhóm (CON nhờ MẸ). Nhóm chỉ được tính "có phát
+      // sinh" khi thành viên CÙNG tier đại diện phát sinh.
+      reached: matched.filter((group) =>
+        group.members.some(
+          (row) =>
+            normalizeGroupTier(row.tier) === tier &&
+            (row.reached ?? row.quantity > 0),
+        ),
+      ).length,
+      total: matched.length,
+    };
+  };
+
   return {
     dsoKey,
     dsoNon,
     keyShareRatio: total > 0 ? roundTo(dsoKey / total, 4) : null,
     keySharePct: total > 0 ? roundTo((dsoKey / total) * 100, 2) : null,
     nonSharePct: total > 0 ? roundTo((dsoNon / total) * 100, 2) : null,
-    keyCustomers: {
-      // `reached` là cờ đã gộp nhóm (CON nhờ MẸ); khách đứng riêng không
-      // truyền cờ thì giữ nguyên quantity > 0.
-      reached: keyRows.filter((row) => row.reached ?? row.quantity > 0).length,
-      total: keyRows.length,
-    },
-    nonCustomers: {
-      reached: nonRows.filter((row) => row.reached ?? row.quantity > 0).length,
-      total: nonRows.length,
-    },
+    keyCustomers: countOf('KEY'),
+    nonCustomers: countOf('NON'),
   };
 };
 

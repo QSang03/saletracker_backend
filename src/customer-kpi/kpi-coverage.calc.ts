@@ -1,5 +1,10 @@
 import { KpiMonthlyStatus } from './kpi-monthly-result.entity';
 import { KpiQuarterStatus } from './kpi-quarterly-settlement.entity';
+import {
+  normalizeGroupTier,
+  pickGroupRepresentative,
+  resolveGroupTier,
+} from './kpi-group-count';
 
 /**
  * Công thức thuần cho độ phủ khách KEY và quyết toán quý.
@@ -14,10 +19,16 @@ export interface CoverageAssignment {
   /** KEY | NON (so sánh không phân biệt hoa thường). */
   tier: string | null;
   /**
-   * id nhóm khách gộp (MẸ id) — CON cùng nhóm được cover khi có thành viên
-   * CÙNG TIER phát sinh. Bỏ trống (test cũ/dữ liệu cũ) → mỗi mã là một nhóm.
+   * id nhóm khách gộp (MẸ id) — cả nhóm chỉ là MỘT số đếm trong N_key và
+   * Covered_key. Bỏ trống (test cũ/dữ liệu cũ) → mỗi mã là một nhóm.
    */
   groupId?: number | string | null;
+  /**
+   * Dòng của MẸ trong nhóm (`customers.parent_customer_id == null`). Quy tắc
+   * tier đại diện: tier của MẸ trước; không có MẸ trong sale thì lấy tier mạnh
+   * nhất (KEY > NON). Bỏ trống → tính theo tier mạnh nhất.
+   */
+  isMother?: boolean;
 }
 
 export interface CoverageRevenueRow {
@@ -99,75 +110,98 @@ function buildRevenueIndex(
   return index;
 }
 
-/**
- * Khoá nhóm để gộp độ phủ. Có groupId (khách gộp) thì dùng groupId; dữ liệu
- * cũ/test không có groupId thì mỗi mã là một nhóm riêng — giữ nguyên hành vi.
- */
-const coverageGroupKey = (row: CoverageAssignment): string =>
-  row.groupId != null
-    ? `g:${String(row.groupId)}`
-    : `c:${normalizeCode(row.customerCode)}`;
+interface CoverageGroupMember {
+  customerCode: string;
+  tier: string | null;
+  /** true = MẸ; false = CON; undefined = dữ liệu cũ chưa rõ vai trò. */
+  isMother: boolean | undefined;
+}
 
-/** Gom assignment theo sale để không quét lại toàn bộ cho từng mapping. */
-function indexAssignmentsBySale(
-  assignments: CoverageAssignment[],
-): Map<number, CoverageAssignment[]> {
-  const bySale = new Map<number, CoverageAssignment[]>();
-  for (const row of assignments) {
-    const list = bySale.get(row.saleId) ?? [];
-    list.push(row);
-    bySale.set(row.saleId, list);
-  }
-  return bySale;
+interface CoverageGroupInfo {
+  key: string;
+  /** Tier đại diện: MẸ trước, không có MẸ thì mạnh nhất (KEY > NON). */
+  tier: 'KEY' | 'NON' | null;
+  /** Mã của các thành viên CÙNG tier đại diện — nguồn xét phát sinh. */
+  tierCodes: string[];
+  /** Mã đại diện (MẸ nếu có) — dùng cho snapshot keyCodes/coveredCodes. */
+  representativeCode: string;
 }
 
 /**
- * Khách KEY của từng sale — distinct theo customer_code, kèm các nhóm mà mã
- * đó thuộc. Một mã có thể thuộc nhiều nhóm nếu nhiều SAP cùng code.
+ * Gom assignment thành NHÓM khách (sale, groupId). Từ 27/11/2026 cả nhóm là
+ * MỘT đơn vị đếm: MẸ + 3 CON KEY → N_key tăng 1, không phải 4.
+ *
+ * Tier đại diện theo quy tắc chung (`kpi-group-count`): tier của MẸ; không có
+ * MẸ trong sale thì lấy tier mạnh nhất. Dữ liệu cũ/test không có groupId →
+ * mỗi mã một nhóm, hành vi không đổi.
  */
-function buildKeyCustomers(
+function buildCoverageGroups(
   assignments: CoverageAssignment[],
-): Map<number, Map<string, Set<string>>> {
-  const bySale = new Map<number, Map<string, Set<string>>>();
+): Map<number, Map<string, CoverageGroupInfo>> {
+  const membersBySale = new Map<number, Map<string, CoverageGroupMember[]>>();
   for (const row of assignments) {
-    if (String(row.tier ?? '').toUpperCase() !== 'KEY') continue;
     const code = normalizeCode(row.customerCode);
     if (!code) continue;
-    const byCode = bySale.get(row.saleId) ?? new Map<string, Set<string>>();
-    const groups = byCode.get(code) ?? new Set<string>();
-    groups.add(coverageGroupKey(row));
-    byCode.set(code, groups);
-    bySale.set(row.saleId, byCode);
+    const key = row.groupId != null ? `g:${String(row.groupId)}` : `c:${code}`;
+    const byGroup =
+      membersBySale.get(row.saleId) ?? new Map<string, CoverageGroupMember[]>();
+    const members = byGroup.get(key) ?? [];
+    members.push({
+      customerCode: code,
+      tier: row.tier ?? null,
+      isMother: row.isMother,
+    });
+    byGroup.set(key, members);
+    membersBySale.set(row.saleId, byGroup);
+  }
+
+  const getters = {
+    tier: (member: CoverageGroupMember) => member.tier,
+    isMother: (member: CoverageGroupMember) => Boolean(member.isMother),
+  };
+  const bySale = new Map<number, Map<string, CoverageGroupInfo>>();
+  for (const [saleId, byGroup] of membersBySale) {
+    const groups = new Map<string, CoverageGroupInfo>();
+    for (const [key, members] of byGroup) {
+      // Nhóm vẫn là MỘT khách kể cả khi sale chỉ có CON (MẸ không được phân
+      // công): `resolveGroupTier` khi đó lấy tier mạnh nhất (KEY > NON).
+      const tier = resolveGroupTier(members, getters);
+      const tierCodes = [
+        ...new Set(
+          members
+            .filter((member) => normalizeGroupTier(member.tier) === tier)
+            .map((member) => member.customerCode),
+        ),
+      ];
+      groups.set(key, {
+        key,
+        tier,
+        tierCodes,
+        representativeCode: pickGroupRepresentative(members, getters)
+          .customerCode,
+      });
+    }
+    bySale.set(saleId, groups);
   }
   return bySale;
 }
 
 /**
- * Mã KEY được cover khi có ít nhất một thành viên CÙNG TIER trong nhóm phát
- * sinh (quantity > 0). Mỗi mã CON vẫn là một khách riêng — nếu MẸ KEY đã bán
- * thì toàn bộ CON KEY cùng nhóm đều được cover.
+ * Nhóm KEY đã phát sinh: có ít nhất một mã CÙNG tier đại diện bán
+ * (quantity > 0). MẸ KEY bán → cả nhóm KEY được cover, nhưng nhóm chỉ tính
+ * MỘT khách trong N_key/Covered_key.
  */
-function coveredKeyCodes(
-  saleAssignments: CoverageAssignment[],
-  keyGroups: Map<string, Set<string>>,
+function coveredKeyGroups(
+  groups: Map<string, CoverageGroupInfo>,
   revenue: Map<string, { quantity: number; lineTotal: number }>,
 ): Set<string> {
-  const reachedGroups = new Set<string>();
-  for (const row of saleAssignments) {
-    const tier = String(row.tier ?? '').toUpperCase();
-    if (tier !== 'KEY' && tier !== 'NON') continue;
-    if ((revenue.get(normalizeCode(row.customerCode))?.quantity ?? 0) <= 0) {
-      continue;
-    }
-    reachedGroups.add(`${tier}|${coverageGroupKey(row)}`);
-  }
   const covered = new Set<string>();
-  for (const [code, groups] of keyGroups) {
-    for (const group of groups) {
-      if (reachedGroups.has(`KEY|${group}`)) {
-        covered.add(code);
-        break;
-      }
+  for (const group of groups.values()) {
+    if (group.tier !== 'KEY') continue;
+    if (
+      group.tierCodes.some((code) => (revenue.get(code)?.quantity ?? 0) > 0)
+    ) {
+      covered.add(group.key);
     }
   }
   return covered;
@@ -200,8 +234,8 @@ function revenueByCustomerOfSale(
 
 /**
  * Độ phủ tháng:
- *   N_key       = số khách KEY được giao
- *   Covered_key = số khách KEY có quantity > 0 trong tháng
+ *   N_key       = số NHÓM KEY được giao (khách gộp = 1; khách đứng riêng = 1)
+ *   Covered_key = số NHÓM KEY có thành viên cùng tier phát sinh (quantity > 0)
  *   status      = PASSED nếu coverage_rate >= targetRate; N_key = 0 -> EXEMPT
  *   không map được slpCode -> PENDING (không kết luận trượt oan)
  */
@@ -211,24 +245,26 @@ export function computeMonthlyCoverage(
   mappings: SaleSlpMapping[],
   targetRate = 60,
 ): Map<number, MonthlyCoverageResult> {
-  const keysBySale = buildKeyCustomers(assignments);
-  const assignmentsBySale = indexAssignmentsBySale(assignments);
+  const groupsBySale = buildCoverageGroups(assignments);
   const revenueIndex = buildRevenueIndex(revenueRows);
   const result = new Map<number, MonthlyCoverageResult>();
 
   for (const mapping of mappings) {
-    const keyGroups =
-      keysBySale.get(mapping.saleId) ?? new Map<string, Set<string>>();
-    const keyCodes = [...keyGroups.keys()].sort();
+    const groups =
+      groupsBySale.get(mapping.saleId) ?? new Map<string, CoverageGroupInfo>();
+    const keyGroups = [...groups.values()].filter(
+      (group) => group.tier === 'KEY',
+    );
+    // Mỗi nhóm một mã đại diện (MẸ nếu có) — keyCodes.length = nKey.
+    const keyCodes = keyGroups.map((group) => group.representativeCode).sort();
     const hasMapping = mapping.slpCodes.length > 0;
     const revenue = revenueByCustomerOfSale(revenueIndex, mapping.slpCodes);
-    const coveredSet = coveredKeyCodes(
-      assignmentsBySale.get(mapping.saleId) ?? [],
-      keyGroups,
-      revenue,
-    );
-    const coveredCodes = keyCodes.filter((code) => coveredSet.has(code));
-    const nKey = keyCodes.length;
+    const coveredSet = coveredKeyGroups(groups, revenue);
+    const coveredCodes = keyGroups
+      .filter((group) => coveredSet.has(group.key))
+      .map((group) => group.representativeCode)
+      .sort();
+    const nKey = keyGroups.length;
     const coveredKey = coveredCodes.length;
     const coverageRate = nKey > 0 ? round2((coveredKey / nKey) * 100) : 0;
 
@@ -271,8 +307,7 @@ export function computeQuarterSettlement(
   mappings: SaleSlpMapping[],
   targets: QuarterTargetInput[],
 ): Map<number, QuarterSettlementResult> {
-  const keysBySale = buildKeyCustomers(assignments);
-  const assignmentsBySale = indexAssignmentsBySale(assignments);
+  const groupsBySale = buildCoverageGroups(assignments);
   const revenueIndex = buildRevenueIndex(revenueRows);
   const targetBySale = new Map(targets.map((row) => [row.saleId, row]));
   const result = new Map<number, QuarterSettlementResult>();
@@ -284,17 +319,19 @@ export function computeQuarterSettlement(
       actualValue: 0,
       hasTarget: false,
     };
-    const keyGroups =
-      keysBySale.get(mapping.saleId) ?? new Map<string, Set<string>>();
-    const keyCodes = [...keyGroups.keys()].sort();
-    const revenue = revenueByCustomerOfSale(revenueIndex, mapping.slpCodes);
-    const coveredSet = coveredKeyCodes(
-      assignmentsBySale.get(mapping.saleId) ?? [],
-      keyGroups,
-      revenue,
+    const groups =
+      groupsBySale.get(mapping.saleId) ?? new Map<string, CoverageGroupInfo>();
+    const keyGroups = [...groups.values()].filter(
+      (group) => group.tier === 'KEY',
     );
-    const coveredCodes = keyCodes.filter((code) => coveredSet.has(code));
-    const nKey = keyCodes.length;
+    const keyCodes = keyGroups.map((group) => group.representativeCode).sort();
+    const revenue = revenueByCustomerOfSale(revenueIndex, mapping.slpCodes);
+    const coveredSet = coveredKeyGroups(groups, revenue);
+    const coveredCodes = keyGroups
+      .filter((group) => coveredSet.has(group.key))
+      .map((group) => group.representativeCode)
+      .sort();
+    const nKey = keyGroups.length;
     const coveredKey = coveredCodes.length;
     const keyCoverageRate = nKey > 0 ? round2((coveredKey / nKey) * 100) : 0;
 

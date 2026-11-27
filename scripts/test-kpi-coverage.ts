@@ -142,19 +142,120 @@ assert.equal(quarter.get(11)?.status, KpiQuarterStatus.FAILED_REVENUE);
 
 {
   const groupAssignments: CoverageAssignment[] = [
-    // sale 20: MẸ M1 KEY + 2 CON KEY cùng nhóm 100; MẸ bán → cả 3 mã covered.
-    { saleId: 20, customerCode: 'M1', tier: 'KEY', groupId: 100 },
-    { saleId: 20, customerCode: 'C1', tier: 'KEY', groupId: 100 },
-    { saleId: 20, customerCode: 'C2', tier: 'KEY', groupId: 100 },
+    // sale 20: MẸ M1 KEY + 2 CON KEY cùng nhóm 100; MẸ bán → cả nhóm covered.
+    {
+      saleId: 20,
+      customerCode: 'M1',
+      tier: 'KEY',
+      groupId: 100,
+      isMother: true,
+    },
+    {
+      saleId: 20,
+      customerCode: 'C1',
+      tier: 'KEY',
+      groupId: 100,
+      isMother: false,
+    },
+    {
+      saleId: 20,
+      customerCode: 'C2',
+      tier: 'KEY',
+      groupId: 100,
+      isMother: false,
+    },
     // Nhóm NON cùng sale — không ảnh hưởng độ phủ KEY.
-    { saleId: 20, customerCode: 'M2', tier: 'NON', groupId: 200 },
-    { saleId: 20, customerCode: 'C3', tier: 'NON', groupId: 200 },
-    // sale 21: MẸ KEY + CON NON khác tier — mỗi tier độc lập.
-    { saleId: 21, customerCode: 'M3', tier: 'KEY', groupId: 300 },
-    { saleId: 21, customerCode: 'C4', tier: 'NON', groupId: 300 },
+    {
+      saleId: 20,
+      customerCode: 'M2',
+      tier: 'NON',
+      groupId: 200,
+      isMother: true,
+    },
+    {
+      saleId: 20,
+      customerCode: 'C3',
+      tier: 'NON',
+      groupId: 200,
+      isMother: false,
+    },
+    // sale 21: MẸ KEY + CON NON khác tier — nhóm xếp theo tier MẸ.
+    {
+      saleId: 21,
+      customerCode: 'M3',
+      tier: 'KEY',
+      groupId: 300,
+      isMother: true,
+    },
+    {
+      saleId: 21,
+      customerCode: 'C4',
+      tier: 'NON',
+      groupId: 300,
+      isMother: false,
+    },
     // sale 22: chỉ CON NON bán, MẸ KEY không bán → KEY không được cover.
-    { saleId: 22, customerCode: 'M4', tier: 'KEY', groupId: 400 },
-    { saleId: 22, customerCode: 'C5', tier: 'NON', groupId: 400 },
+    {
+      saleId: 22,
+      customerCode: 'M4',
+      tier: 'KEY',
+      groupId: 400,
+      isMother: true,
+    },
+    {
+      saleId: 22,
+      customerCode: 'C5',
+      tier: 'NON',
+      groupId: 400,
+      isMother: false,
+    },
+    // sale 23: MẸ NON + CON KEY — nhóm xếp theo tier MẸ nên KHÔNG vào N_key,
+    // dù CON KEY có bán (đúng quy tắc "1 nhóm = 1 đếm, tier của MẸ").
+    {
+      saleId: 23,
+      customerCode: 'M5',
+      tier: 'NON',
+      groupId: 500,
+      isMother: true,
+    },
+    {
+      saleId: 23,
+      customerCode: 'C6',
+      tier: 'KEY',
+      groupId: 500,
+      isMother: false,
+    },
+    // sale 24: MẸ KEY + CON NON; chỉ CON NON bán → nhóm KEY chưa phủ.
+    {
+      saleId: 24,
+      customerCode: 'M7',
+      tier: 'KEY',
+      groupId: 700,
+      isMother: true,
+    },
+    {
+      saleId: 24,
+      customerCode: 'C8',
+      tier: 'NON',
+      groupId: 700,
+      isMother: false,
+    },
+    // sale 25: MẸ không được phân công trong sale → nhóm CON vẫn là 1 khách,
+    // tier đại diện lấy theo tier MẠNH NHẤT (KEY).
+    {
+      saleId: 25,
+      customerCode: 'C9',
+      tier: 'KEY',
+      groupId: 900,
+      isMother: false,
+    },
+    {
+      saleId: 25,
+      customerCode: 'C10',
+      tier: 'KEY',
+      groupId: 900,
+      isMother: false,
+    },
   ];
   const groupRevenue: CoverageRevenueRow[] = [
     { slpCode: 200, customerCode: 'M1', quantity: 1, lineTotal: 100 },
@@ -166,11 +267,20 @@ assert.equal(quarter.get(11)?.status, KpiQuarterStatus.FAILED_REVENUE);
     { slpCode: 201, customerCode: 'C4', quantity: 0, lineTotal: 0 },
     { slpCode: 202, customerCode: 'M4', quantity: 0, lineTotal: 0 },
     { slpCode: 202, customerCode: 'C5', quantity: 1, lineTotal: 100 },
+    { slpCode: 203, customerCode: 'M5', quantity: 0, lineTotal: 0 },
+    { slpCode: 203, customerCode: 'C6', quantity: 1, lineTotal: 100 },
+    { slpCode: 204, customerCode: 'M7', quantity: 0, lineTotal: 0 },
+    { slpCode: 204, customerCode: 'C8', quantity: 1, lineTotal: 100 },
+    { slpCode: 205, customerCode: 'C9', quantity: 1, lineTotal: 100 },
+    { slpCode: 205, customerCode: 'C10', quantity: 0, lineTotal: 0 },
   ];
   const groupMappings: SaleSlpMapping[] = [
     { saleId: 20, slpCodes: [200] },
     { saleId: 21, slpCodes: [201] },
     { saleId: 22, slpCodes: [202] },
+    { saleId: 23, slpCodes: [203] },
+    { saleId: 24, slpCodes: [204] },
+    { saleId: 25, slpCodes: [205] },
   ];
   const monthlyGroup = computeMonthlyCoverage(
     groupAssignments,
@@ -178,23 +288,37 @@ assert.equal(quarter.get(11)?.status, KpiQuarterStatus.FAILED_REVENUE);
     groupMappings,
     60,
   );
-  // Mỗi mã CON vẫn là 1 khách: 3 KEY (M1,C1,C2); MẸ bán → cả 3 covered.
-  assert.equal(monthlyGroup.get(20)?.nKey, 3);
-  assert.equal(monthlyGroup.get(20)?.coveredKey, 3);
+  // NHÓM là 1 khách: MẸ + 2 CON KEY → nKey = 1, MẸ bán → covered = 1.
+  assert.equal(monthlyGroup.get(20)?.nKey, 1);
+  assert.equal(monthlyGroup.get(20)?.coveredKey, 1);
   assert.equal(monthlyGroup.get(20)?.coverageRate, 100);
   assert.equal(monthlyGroup.get(20)?.status, KpiMonthlyStatus.PASSED);
-  // sale 21: nKey chỉ tính mã KEY; CON NON không vào mẫu số KEY.
+  assert.deepEqual(monthlyGroup.get(20)?.keyCodes, ['M1']);
+  assert.deepEqual(monthlyGroup.get(20)?.coveredCodes, ['M1']);
+  // sale 21: nhóm KEY + CON NON → 1 khách KEY; MẸ KEY bán → covered.
   assert.equal(monthlyGroup.get(21)?.nKey, 1);
   assert.equal(monthlyGroup.get(21)?.coveredKey, 1);
   // sale 22: doanh số của CON NON KHÔNG cover MẸ KEY (khác tier).
   assert.equal(monthlyGroup.get(22)?.nKey, 1);
   assert.equal(monthlyGroup.get(22)?.coveredKey, 0);
   assert.equal(monthlyGroup.get(22)?.status, KpiMonthlyStatus.FAILED);
+  // sale 23: tier đại diện là MẸ NON → nhóm không vào N_key dù CON KEY bán.
+  assert.equal(monthlyGroup.get(23)?.nKey, 0);
+  assert.equal(monthlyGroup.get(23)?.status, KpiMonthlyStatus.EXEMPT_NO_KEY);
+  // sale 24: CON NON bán không cover nhóm KEY.
+  assert.equal(monthlyGroup.get(24)?.nKey, 1);
+  assert.equal(monthlyGroup.get(24)?.coveredKey, 0);
+  // sale 25: không có MẸ trong sale → nhóm CON vẫn là 1 khách, tier mạnh nhất.
+  assert.equal(monthlyGroup.get(25)?.nKey, 1);
+  assert.equal(monthlyGroup.get(25)?.coveredKey, 1);
 
   const groupTargets = [
     { saleId: 20, targetValue: 100, actualValue: 100, hasTarget: true },
     { saleId: 21, targetValue: 100, actualValue: 100, hasTarget: true },
     { saleId: 22, targetValue: 100, actualValue: 100, hasTarget: true },
+    { saleId: 23, targetValue: 100, actualValue: 100, hasTarget: true },
+    { saleId: 24, targetValue: 100, actualValue: 100, hasTarget: true },
+    { saleId: 25, targetValue: 100, actualValue: 100, hasTarget: true },
   ];
   const quarterGroup = computeQuarterSettlement(
     groupAssignments,
@@ -203,10 +327,21 @@ assert.equal(quarter.get(11)?.status, KpiQuarterStatus.FAILED_REVENUE);
     groupTargets,
   );
   assert.equal(quarterGroup.get(20)?.status, KpiQuarterStatus.PASSED);
-  assert.equal(quarterGroup.get(20)?.coveredKey, 3);
+  assert.equal(quarterGroup.get(20)?.coveredKey, 1);
   assert.equal(quarterGroup.get(21)?.status, KpiQuarterStatus.PASSED);
-  assert.equal(quarterGroup.get(22)?.status, KpiQuarterStatus.FAILED_KEY_COVERAGE);
-  console.log('OK: coverage khách gộp — mỗi CON 1 khách, gộp theo tier');
+  assert.equal(
+    quarterGroup.get(22)?.status,
+    KpiQuarterStatus.FAILED_KEY_COVERAGE,
+  );
+  assert.equal(quarterGroup.get(23)?.status, KpiQuarterStatus.EXEMPT_NO_KEY);
+  assert.equal(
+    quarterGroup.get(24)?.status,
+    KpiQuarterStatus.FAILED_KEY_COVERAGE,
+  );
+  assert.equal(quarterGroup.get(25)?.status, KpiQuarterStatus.PASSED);
+  console.log(
+    'OK: coverage khách gộp — mỗi NHÓM 1 khách, tier đại diện theo MẸ',
+  );
 }
 
 // ---------------------------------------------------------------- fiscal

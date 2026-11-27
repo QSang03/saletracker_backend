@@ -14,9 +14,10 @@ import {
  * thu thay đổi sau khi đã tạm tính thưởng tháng, không có snapshot thì không
  * thể biết tháng đó đã tạm tính bao nhiêu để clawback.
  *
- * Công thức (chốt 12/11/2026):
- *   N_key      = số khách KEY trong customer_assignments của sale
- *   Covered_key= số khách KEY có quantity > 0 trong customer_revenue_daily
+ * Công thức (cập nhật 27/11/2026 — đếm theo NHÓM MẸ/CON):
+ *   N_key      = số NHÓM KEY trong customer_assignments của sale
+ *                (tier đại diện nhóm theo MẸ; không có MẸ → KEY > NON)
+ *   Covered_key= số NHÓM KEY có thành viên cùng tier phát sinh (quantity > 0)
  *   Đạt        = Covered_key / N_key >= target_rate (mặc định 60%)
  *   N_key = 0  -> EXEMPT_NO_KEY
  */

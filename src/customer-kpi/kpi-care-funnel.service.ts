@@ -80,8 +80,9 @@ const emptyCounts = (): FunnelCounts => ({
  * demand). Nguồn: `order_details` + `orders.sale_by` + `meta_customer_id` nối
  * sang `customer_zalo` — KHÔNG dùng module utility `sale_quotes`.
  *
- * Ưu tiên từ trên xuống, mỗi khách chỉ nằm 1 nhóm. Đơn vị đếm là
- * (sale × customer_code) — khớp với cách customer_assignments đang lưu.
+ * Ưu tiên từ trên xuống, mỗi khách chỉ nằm 1 nhóm. Đơn vị đếm từ 27/11/2026 là
+ * (sale × NHÓM khách gộp): MẸ + 3 CON = 1 khách, stage của nhóm lấy cao nhất.
+ * Bảng `customer_assignments` vẫn giữ từng dòng phân công — chỉ số tổng đổi.
  *
  * Lưu ý: `customer_activity_daily.outbound_count` đang gồm bot; phễu chỉ cần
  * "có tương tác" nên chấp nhận, nhưng không dùng để chấm KPI phản hồi.
@@ -189,6 +190,8 @@ export class KpiCareFunnelService {
       const customerId = Number(row.customerId);
       const parentCustomerId =
         row.parentCustomerId == null ? null : Number(row.parentCustomerId);
+      // Nhóm vẫn là MỘT khách kể cả khi sale chỉ có CON (MẸ không được phân
+      // công); tier không ảnh hưởng phễu.
       bucket.groupIds.add(parentCustomerId ?? customerId);
       bucket.assignmentIds.push(Number(row.assignmentId));
       bucketMap.set(key, bucket);
@@ -237,8 +240,7 @@ export class KpiCareFunnelService {
     const groupStage = new Map<string, FunnelStage>();
     for (const bucket of buckets) {
       const stage =
-        baseStage.get(`${bucket.saleId}|${bucket.customerCode}`) ??
-        'unreached';
+        baseStage.get(`${bucket.saleId}|${bucket.customerCode}`) ?? 'unreached';
       for (const groupId of bucket.groupIds) {
         const key = `${bucket.saleId}|${groupId}`;
         const current = groupStage.get(key);
@@ -246,18 +248,15 @@ export class KpiCareFunnelService {
       }
     }
 
+    // Từ 27/11/2026 phễu đếm theo NHÓM: MẸ + 3 CON = 1 khách ở đúng stage cao
+    // nhất của nhóm, không cộng 4 dòng như trước.
     const bySale = new Map<number, FunnelCounts>();
-    for (const bucket of buckets) {
-      let stage =
-        baseStage.get(`${bucket.saleId}|${bucket.customerCode}`) ??
-        'unreached';
-      for (const groupId of bucket.groupIds) {
-        const group = groupStage.get(`${bucket.saleId}|${groupId}`);
-        if (group) stage = maxStage(stage, group);
-      }
-      const counts = bySale.get(bucket.saleId) ?? emptyCounts();
+    for (const [key, stage] of groupStage) {
+      const saleId = Number(key.split('|')[0]);
+      if (!saleId) continue;
+      const counts = bySale.get(saleId) ?? emptyCounts();
       counts[stage] += 1;
-      bySale.set(bucket.saleId, counts);
+      bySale.set(saleId, counts);
     }
 
     const rows = saleIds.map((saleId) => {

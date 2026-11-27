@@ -53,6 +53,13 @@ const DEFAULT_COVERAGE_RATE = 60;
 const COVERAGE_RATE_CONFIG = 'kpi_monthly_coverage_rate';
 /** S1 có thể điều chỉnh dữ liệu 10 ngày đầu quý sau — cron recompute trong 10 ngày. */
 const QUARTER_RECOMPUTE_DAYS = 10;
+/**
+ * Lý do ghi audit khi TỰ tính lại tháng cũ trong quý hiện tại. Từ 27/11/2026
+ * khách gộp MẸ/CON chỉ chiếm MỘT số đếm; các tháng đã chốt trong quý đang mở
+ * phải được tính lại để số trên báo cáo khớp quy tắc mới (quý trước giữ nguyên
+ * snapshot lịch sử — xem quyết định 27/11/2026).
+ */
+const CURRENT_QUARTER_RECOMPUTE_REASON = 'auto_recompute_current_quarter';
 
 const round2 = (value: number): number =>
   Math.round((value + Number.EPSILON) * 100) / 100;
@@ -232,8 +239,11 @@ export class KpiCoverageService {
         saleId: Number(row.saleId),
         customerCode: String(row.customerCode ?? ''),
         tier: row.tier ?? null,
-        // CON cùng nhóm MẸ — calc dùng để cover toàn bộ CON cùng tier.
+        // Cả nhóm MẸ/CON là MỘT số đếm trong N_key/Covered_key từ 27/11/2026.
         groupId: parentCustomerId ?? customerId,
+        // Tier đại diện nhóm lấy theo MẸ trước; không có MẸ trong sale thì
+        // calc tự lấy tier mạnh nhất.
+        isMother: parentCustomerId == null,
       };
     });
   }
@@ -466,10 +476,59 @@ export class KpiCoverageService {
     return { id: row.id, updated: true };
   }
 
+  /**
+   * Tháng có nằm trong QUÝ TÀI CHÍNH HIỆN TẠI (theo hôm nay giờ VN) không.
+   *
+   * Dùng cho quy tắc 27/11/2026: đổi cách đếm khách gộp chỉ áp cho quý đang mở
+   * — tháng cũ trong quý được tự tính lại, quý trước giữ nguyên.
+   */
+  private isCurrentQuarterMonth(periodMonth: string): boolean {
+    const current = currentFiscalQuarter(vnToday());
+    return fiscalQuarterMonths(current.fiscalYear, current.quarter).includes(
+      periodMonth,
+    );
+  }
+
+  /**
+   * Tính lại các THÁNG ĐÃ KẾT THÚC trong quý hiện tại (tháng < tháng hiện tại).
+   * Gọi trước khi chốt quý hiện tại để bảng lương tháng khớp quy tắc đếm nhóm
+   * mới; quý đã qua không đụng tới.
+   */
+  private async recomputeEndedMonthsOfQuarter(
+    quarter: FiscalQuarter,
+    options: ComputeQuarterOptions,
+  ): Promise<void> {
+    const today = vnToday();
+    const current = currentFiscalQuarter(today);
+    if (
+      quarter.fiscalYear !== current.fiscalYear ||
+      quarter.quarter !== current.quarter
+    ) {
+      return;
+    }
+    const monthNow = today.slice(0, 7);
+    const ended = fiscalQuarterMonths(
+      quarter.fiscalYear,
+      quarter.quarter,
+    ).filter((periodMonth) => periodMonth < monthNow);
+    for (const periodMonth of ended) {
+      await this.computeMonthlyResults({
+        periodMonth,
+        saleId: options.saleId,
+        user: options.user,
+        force: false,
+        system: options.system,
+      });
+    }
+  }
+
   async computeMonthlyResults(options: ComputeMonthlyOptions): Promise<any> {
     if (!options.system) this.requireWriter(options.user);
     const periodMonth = options.periodMonth || this.previousMonth();
     const range = this.monthRange(periodMonth);
+    // Quý hiện tại: tháng cũ đã chốt vẫn được tính lại (có audit) để áp quy tắc
+    // đếm khách gộp mới. Quý trước giữ nguyên snapshot.
+    const autoRecompute = this.isCurrentQuarterMonth(periodMonth);
     const targetRate = await this.getCoverageTargetRate();
     const { saleIds } = await this.resolveSaleIds(
       options.saleId,
@@ -510,10 +569,12 @@ export class KpiCoverageService {
       if (!result) continue;
       const existing = existingBySale.get(saleId);
       // PENDING chưa phải snapshot chốt — cron được phép tính lại khi dữ liệu
-      // (mapping NKM, doanh thu) đã về. PASSED/FAILED/EXEMPT mới giữ nguyên.
+      // (mapping NKM, doanh thu) đã về. PASSED/FAILED/EXEMPT giữ nguyên, TRỪ
+      // tháng thuộc quý đang mở: quy tắc đếm nhóm thay đổi thì phải tính lại.
       const skipped =
         !!existing &&
         existing.status !== KpiMonthlyStatus.PENDING &&
+        !autoRecompute &&
         !options.force &&
         !options.reason;
       if (skipped) {
@@ -550,7 +611,7 @@ export class KpiCoverageService {
       if (
         existing &&
         existing.status !== KpiMonthlyStatus.PENDING &&
-        (options.force || options.reason)
+        (options.force || options.reason || autoRecompute)
       ) {
         const snapshot = entity.snapshot ?? {};
         const history: Array<Record<string, unknown>> = Array.isArray(
@@ -561,7 +622,9 @@ export class KpiCoverageService {
         const entry = {
           at: new Date().toISOString(),
           by: options.user?.id ?? null,
-          reason: options.reason ?? null,
+          reason:
+            options.reason ??
+            (autoRecompute ? CURRENT_QUARTER_RECOMPUTE_REASON : null),
           previous: {
             status: existing.status,
             nKey: existing.n_key,
@@ -700,6 +763,10 @@ export class KpiCoverageService {
     if (saleIds.length === 0) {
       return { quarter, results: [] };
     }
+
+    // Quý đang mở: tính lại các tháng đã kết thúc trước khi chốt quý — quy tắc
+    // đếm khách gộp 27/11/2026 áp cho cả tháng cũ trong quý. Quý đã qua bỏ qua.
+    await this.recomputeEndedMonthsOfQuarter(quarter, options);
 
     const infos = await this.saleDirectory.loadSaleInfos(saleIds);
     const mappings = await this.saleDirectory.loadMappings(saleIds, infos);
@@ -1042,15 +1109,36 @@ export class KpiCoverageService {
 
   // ---------------------------------------------------------------- cron
 
-  /** Cron tháng: chốt tháng trước cho toàn bộ sale trong phạm vi. */
+  /**
+   * Cron tháng: chốt tháng trước cho toàn bộ sale trong phạm vi, sau đó tính
+   * lại các tháng đã kết thúc của QUÝ HIỆN TẠI (quy tắc đếm khách gộp 27/11/2026
+   * áp cho cả tháng cũ của quý đang mở). Quý trước không đụng tới.
+   */
   async runMonthlyCron(): Promise<void> {
+    const admin = { id: 0, roles: ['admin'] };
     const periodMonth = this.previousMonth();
     await this.computeMonthlyResults({
       periodMonth,
-      user: { id: 0, roles: ['admin'] },
+      user: admin,
       force: false,
       system: true,
     });
+
+    const today = vnToday();
+    const monthNow = today.slice(0, 7);
+    const current = currentFiscalQuarter(today);
+    const ended = fiscalQuarterMonths(
+      current.fiscalYear,
+      current.quarter,
+    ).filter((month) => month < monthNow && month !== periodMonth);
+    for (const month of ended) {
+      await this.computeMonthlyResults({
+        periodMonth: month,
+        user: admin,
+        force: false,
+        system: true,
+      });
+    }
   }
 
   /**

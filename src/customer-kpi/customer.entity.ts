@@ -70,8 +70,9 @@ export class Customer {
    * - Có id: dòng CON trỏ về id của MẸ. Quan hệ chỉ 1 cấp (MẸ → nhiều CON),
    *   đúng format file import; không dựng cây nhiều tầng.
    *
-   * Dùng để gộp bằng chứng KPI theo nhóm trong CÙNG sale; doanh số/tiền vẫn
-   * giữ nguyên theo từng mã khách. Xem THIET-KE-KHACH-GOP-KPI.md.
+   * Dùng để gộp bằng chứng KPI **và số đếm khách** theo nhóm trong CÙNG sale
+   * (từ 27/11/2026: MẸ + 3 CON = 1 khách); doanh số/tiền vẫn giữ nguyên theo
+   * từng mã khách. Xem THIET-KE-KHACH-GOP-KPI.md.
    */
   @Column({ type: 'int', nullable: true })
   parent_customer_id: number | null;

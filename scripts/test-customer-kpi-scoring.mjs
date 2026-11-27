@@ -947,11 +947,17 @@ check(
   t,
 );
 
-
 // ─── Cộng dồn phân phối (nhóm / công ty) + cắt nhãn nhân viên ───
-const rev = (tier, quantity, lineTotal, customerId = 1) => ({ tier, quantity, lineTotal, customerId });
+const rev = (tier, quantity, lineTotal, customerId = 1) => ({
+  tier,
+  quantity,
+  lineTotal,
+  customerId,
+});
 
-console.log('\n[R6] rollupRevenue — cộng dồn sale → nhóm → công ty (cùng cách cộng ở cả 3 cấp)');
+console.log(
+  '\n[R6] rollupRevenue — cộng dồn sale → nhóm → công ty (cùng cách cộng ở cả 3 cấp)',
+);
 let roll = rollupRevenue([
   rev('KEY', 5, 100000, 1),
   rev('KEY', 0, 0, 2),
@@ -964,11 +970,23 @@ check('Dso Non = 25.000', roll.dsoNon === 25000, roll);
 check('tỷ lệ DS Key = 150/175 → 0,8571', roll.keyShareRatio === 0.8571, roll);
 check('% DS Key = 85,71', roll.keySharePct === 85.71, roll);
 check('% DS Non = 14,29', roll.nonSharePct === 14.29, roll);
-check('Key: 2/3 khách có phát sinh', roll.keyCustomers.reached === 2 && roll.keyCustomers.total === 3, roll);
-check('Non: 1/2 khách có phát sinh', roll.nonCustomers.reached === 1 && roll.nonCustomers.total === 2, roll);
+check(
+  'Key: 2/3 khách có phát sinh',
+  roll.keyCustomers.reached === 2 && roll.keyCustomers.total === 3,
+  roll,
+);
+check(
+  'Non: 1/2 khách có phát sinh',
+  roll.nonCustomers.reached === 1 && roll.nonCustomers.total === 2,
+  roll,
+);
 
 roll = rollupRevenue([rev('KEY', 1, 100)]);
-check('chỉ có khách KEY → tỷ lệ 1, Dso Non 0', roll.keyShareRatio === 1 && roll.dsoNon === 0, roll);
+check(
+  'chỉ có khách KEY → tỷ lệ 1, Dso Non 0',
+  roll.keyShareRatio === 1 && roll.dsoNon === 0,
+  roll,
+);
 roll = rollupRevenue([rev('NON', 1, 100)]);
 check('chỉ có khách NON → tỷ lệ 0', roll.keyShareRatio === 0, roll);
 roll = rollupRevenue([rev('KEY', 0, 0), rev('NON', 0, 0)]);
@@ -984,34 +1002,145 @@ check(
   roll,
 );
 roll = rollupRevenue([]);
-check('rỗng → toàn 0, tỷ lệ null', roll.dsoKey === 0 && roll.keyShareRatio === null, roll);
+check(
+  'rỗng → toàn 0, tỷ lệ null',
+  roll.dsoKey === 0 && roll.keyShareRatio === null,
+  roll,
+);
 // Làm tròn: 1/3 = 0,3333 (4 chữ số)
-roll = rollupRevenue([rev('KEY', 1, 1), rev('NON', 2, 2)]);
+roll = rollupRevenue([rev('KEY', 1, 1, 1), rev('NON', 2, 2, 2)]);
 check('1/3 làmm tròn 4 chữ số → 0,3333', roll.keyShareRatio === 0.3333, roll);
 // Cộng 2 nhóm phải bằng cộng 1 lượt (tính chất cộng được)
-const a = rollupRevenue([rev('KEY', 2, 700), rev('NON', 1, 300)]);
-const b = rollupRevenue([rev('KEY', 1, 400)]);
-const c = rollupRevenue([rev('NON', 1, 300), rev('KEY', 1, 300)]);
+const a = rollupRevenue([rev('KEY', 2, 700, 1), rev('NON', 1, 300, 2)]);
+const b = rollupRevenue([rev('KEY', 1, 400, 3)]);
+const c = rollupRevenue([rev('NON', 1, 300, 4), rev('KEY', 1, 300, 5)]);
 check(
   'gộp 2 nhóm = gộp 1 lượt (không trùng, không mất)',
   a.dsoKey + a.dsoNon === b.dsoKey + b.dsoNon + c.dsoKey + c.dsoNon,
   { a, b, c },
 );
 
+// ── Đếm nhóm: MẸ + CON = 1 khách, tier đại diện theo MẸ (27/11/2026) ──
+const groupCountRoll = rollupRevenue([
+  {
+    customerId: 10,
+    tier: 'KEY',
+    quantity: 1,
+    lineTotal: 100,
+    groupId: 10,
+    isMother: true,
+  },
+  {
+    customerId: 11,
+    tier: 'KEY',
+    quantity: 0,
+    lineTotal: 0,
+    reached: true,
+    groupId: 10,
+  },
+  {
+    customerId: 12,
+    tier: 'KEY',
+    quantity: 0,
+    lineTotal: 0,
+    reached: true,
+    groupId: 10,
+  },
+]);
+check(
+  'nhóm MẸ + 2 CON KEY → 1 khách KEY có phát sinh (không phải 3)',
+  groupCountRoll.keyCustomers.reached === 1 &&
+    groupCountRoll.keyCustomers.total === 1,
+  groupCountRoll.keyCustomers,
+);
+check(
+  'tiền vẫn cộng theo từng mã trong nhóm = 100',
+  groupCountRoll.dsoKey === 100,
+  groupCountRoll,
+);
+const mixedGroupRoll = rollupRevenue([
+  {
+    customerId: 20,
+    tier: 'NON',
+    quantity: 1,
+    lineTotal: 50,
+    groupId: 20,
+    isMother: true,
+  },
+  { customerId: 21, tier: 'KEY', quantity: 1, lineTotal: 100, groupId: 20 },
+]);
+check(
+  'MẸ NON + CON KEY → nhóm vào NON, không vào KEY',
+  mixedGroupRoll.nonCustomers.total === 1 &&
+    mixedGroupRoll.keyCustomers.total === 0,
+  mixedGroupRoll,
+);
+check(
+  'tiền vẫn tách theo tier của từng mã (KEY 100 · NON 50)',
+  mixedGroupRoll.dsoKey === 100 && mixedGroupRoll.dsoNon === 50,
+  mixedGroupRoll,
+);
+const noMotherRoll = rollupRevenue([
+  { customerId: 31, tier: 'KEY', quantity: 1, lineTotal: 100, groupId: 30 },
+  { customerId: 32, tier: 'NON', quantity: 1, lineTotal: 50, groupId: 30 },
+]);
+check(
+  'không có MẸ trong sale → nhóm lấy tier mạnh nhất (KEY)',
+  noMotherRoll.keyCustomers.total === 1 &&
+    noMotherRoll.nonCustomers.total === 0,
+  noMotherRoll,
+);
+const deptDuplicateRoll = rollupRevenue([
+  { customerId: 40, tier: 'KEY', quantity: 1, lineTotal: 100 },
+  { customerId: 40, tier: 'NON', quantity: 1, lineTotal: 100 },
+]);
+check(
+  'cùng customerId ở 2 phòng ban → đếm 1 khách và không cộng trùng tiền',
+  deptDuplicateRoll.keyCustomers.total === 1 &&
+    deptDuplicateRoll.dsoKey + deptDuplicateRoll.dsoNon === 100,
+  deptDuplicateRoll,
+);
+
 console.log('\n[R7] Cắt nhãn nhân viên — lấy mã trước dấu gạch ĐẦU TIÊN');
-const eqStr = (name, actual, expected) => check(name, actual === expected, { actual, expected });
-eqStr('NKDS33-NGUYỄN CHÍ ĐẠO → NKDS33', employeeCodeOfLabel('NKDS33-NGUYỄN CHÍ ĐẠO'), 'NKDS33');
-eqStr('NKDS12-ĐÀO-CẨM TÚ (nhiều dấu gạch) → NKDS12', employeeCodeOfLabel('NKDS12-ĐÀO-CẨM TÚ'), 'NKDS12');
-eqStr('chữ thường + khoảng trắng → viết hoa', employeeCodeOfLabel('  nkds07-a b  '), 'NKDS07');
-eqStr('không có dấu gạch → cả nhãn là mã', employeeCodeOfLabel('NKDS33'), 'NKDS33');
+const eqStr = (name, actual, expected) =>
+  check(name, actual === expected, { actual, expected });
+eqStr(
+  'NKDS33-NGUYỄN CHÍ ĐẠO → NKDS33',
+  employeeCodeOfLabel('NKDS33-NGUYỄN CHÍ ĐẠO'),
+  'NKDS33',
+);
+eqStr(
+  'NKDS12-ĐÀO-CẨM TÚ (nhiều dấu gạch) → NKDS12',
+  employeeCodeOfLabel('NKDS12-ĐÀO-CẨM TÚ'),
+  'NKDS12',
+);
+eqStr(
+  'chữ thường + khoảng trắng → viết hoa',
+  employeeCodeOfLabel('  nkds07-a b  '),
+  'NKDS07',
+);
+eqStr(
+  'không có dấu gạch → cả nhãn là mã',
+  employeeCodeOfLabel('NKDS33'),
+  'NKDS33',
+);
 eqStr('nhãn rỗng → rỗng', employeeCodeOfLabel(''), '');
-eqStr('tên: NKDS12-ĐÀO CẨM TÚ → ĐÀO CẨM TÚ', saleNameOfLabel('NKDS12-ĐÀO CẨM TÚ'), 'ĐÀO CẨM TÚ');
-eqStr('tên giữ nguyên dấu gạch trong họ tên', saleNameOfLabel('NKDS12-ĐÀO-CẨM TÚ'), 'ĐÀO-CẨM TÚ');
+eqStr(
+  'tên: NKDS12-ĐÀO CẨM TÚ → ĐÀO CẨM TÚ',
+  saleNameOfLabel('NKDS12-ĐÀO CẨM TÚ'),
+  'ĐÀO CẨM TÚ',
+);
+eqStr(
+  'tên giữ nguyên dấu gạch trong họ tên',
+  saleNameOfLabel('NKDS12-ĐÀO-CẨM TÚ'),
+  'ĐÀO-CẨM TÚ',
+);
 eqStr('tên: không có dấu gạch → null', saleNameOfLabel('NKDS33'), null);
 eqStr('tên: nhãn rỗng → null', saleNameOfLabel(''), null);
 check(
   'mã + tên ghép lại đúng nhãn gốc',
-  `${employeeCodeOfLabel('NKDS33-NGUYỄN CHÍ ĐẠO')}-${saleNameOfLabel('NKDS33-NGUYỄN CHÍ ĐẠO')}` === 'NKDS33-NGUYỄN CHÍ ĐẠO',
+  `${employeeCodeOfLabel('NKDS33-NGUYỄN CHÍ ĐẠO')}-${saleNameOfLabel('NKDS33-NGUYỄN CHÍ ĐẠO')}` ===
+    'NKDS33-NGUYỄN CHÍ ĐẠO',
 );
 
 console.log(
@@ -1030,7 +1159,15 @@ const suggestDef = (o = {}) =>
 const OPEN = { count: 3, totalValue: 99800000, latestOrderDate: '2026-10-15' };
 const LINKED_DAY = { ...day('2026-10-15') };
 
-r = engine.scoreCustomer(suggestDef(), [LINKED_DAY], 1, FROM, null, undefined, OPEN);
+r = engine.scoreCustomer(
+  suggestDef(),
+  [LINKED_DAY],
+  1,
+  FROM,
+  null,
+  undefined,
+  OPEN,
+);
 check(
   'khách có đơn chưa chốt → pass, actualValue = số gợi ý',
   r.status === 'pass' && r.actualValue === 3,
@@ -1044,7 +1181,15 @@ check(
   r,
 );
 
-r = engine.scoreCustomer(suggestDef(), [LINKED_DAY], 1, FROM, null, undefined, null);
+r = engine.scoreCustomer(
+  suggestDef(),
+  [LINKED_DAY],
+  1,
+  FROM,
+  null,
+  undefined,
+  null,
+);
 check(
   'khách không có đơn chưa chốt → fail (KHÔNG phải no_data)',
   r.status === 'fail' && r.actualValue === 0 && r.openOrderValue === 0,
@@ -1169,16 +1314,22 @@ check(
   r,
 );
 
-r = engine.scoreSale(suggestDef(), [custA], null, true, FROM, undefined, undefined);
+r = engine.scoreSale(
+  suggestDef(),
+  [custA],
+  null,
+  true,
+  FROM,
+  undefined,
+  undefined,
+);
 check(
   'chưa nạp dữ liệu đơn → no_data kèm lý do (không kết luận trượt)',
   r.status === 'no_data' && r.reason === REASON_NO_CUSTOMERS,
   r,
 );
 
-console.log(
-  '\n[T] byTier — "đạt x/y" tách KEY/NON cho FE hiện 3 dòng',
-);
+console.log('\n[T] byTier — "đạt x/y" tách KEY/NON cho FE hiện 3 dòng');
 
 // TC3: mẫu số = TOÀN BỘ khách của sale, khách chưa rõ loại không vào ô nào
 r = engine.scoreSale(
@@ -1337,8 +1488,7 @@ check(
 );
 check(
   'group revenue: KEY reached=true, NON reached=false',
-  evidence.revenue.keyReached === true &&
-    evidence.revenue.nonReached === false,
+  evidence.revenue.keyReached === true && evidence.revenue.nonReached === false,
   evidence.revenue,
 );
 check(
@@ -1353,7 +1503,11 @@ check(
     evidence.openOrders?.latestOrderDate === '2026-10-02',
   evidence.openOrders,
 );
-check('group debt cộng khách khác nhau = 15', evidence.debtBalance === 15, evidence.debtBalance);
+check(
+  'group debt cộng khách khác nhau = 15',
+  evidence.debtBalance === 15,
+  evidence.debtBalance,
+);
 
 console.log(`
 ===== ${pass} pass, ${fail} fail =====`);

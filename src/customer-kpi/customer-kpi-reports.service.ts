@@ -94,6 +94,7 @@ import {
   buildGroupEvidence,
   groupRoleOf,
 } from './customer-group.helper';
+import { groupBySaleGroup } from './kpi-group-count';
 
 /** Nhóm gợi ý thực hiện (mục 5.4) — thứ tự = mức độ khẩn cấp. */
 const SUGGESTION_REASONS: Record<string, string> = {
@@ -143,12 +144,16 @@ interface OrderSuggestionBundle {
   bySale: Map<number, SaleOrderSuggestion>;
 }
 
-/** Bucket cộng dồn trong lúc quét đơn chưa chốt (dùng cho cả sale và từng loại khách). */
+/**
+ * Bucket cộng dồn trong lúc quét đơn chưa chốt (dùng cho cả sale và từng loại
+ * khách). `groupKeys` là tập (sale, groupId) CÓ đơn — từ 27/11/2026 "x/y khách
+ * có đơn" đếm theo nhóm gộp, không theo dòng phân công.
+ */
 interface SuggestionBucket {
   count: number;
   totalValue: number;
   orderIds: Set<number>;
-  assignmentIds: Set<number>;
+  groupKeys: Set<string>;
   latest: string | null;
 }
 
@@ -162,11 +167,11 @@ const emptySuggestionBucket = (): SuggestionBucket => ({
   count: 0,
   totalValue: 0,
   orderIds: new Set<number>(),
-  assignmentIds: new Set<number>(),
+  groupKeys: new Set<string>(),
   latest: null,
 });
 
-/** Khách của một sale tách theo loại — mẫu số của "x/y khách" từng nhóm. */
+/** Nhóm khách của một sale tách theo loại — mẫu số của "x/y khách" từng nhóm. */
 interface SaleTierTotals {
   key: number;
   non: number;
@@ -380,40 +385,19 @@ export class CustomerKpiReportsService {
         groupSize: 1,
       };
     });
-    // Nhóm mẹ - con chỉ ghép khi khớp cả saleId VÀ groupId:
-    // Cùng một sale phải có cả khách MẸ và ít nhất một khách CON.
+    // Nhóm MẸ/CON ghép theo (sale, groupId) — từ 27/11/2026 nhóm vẫn là MỘT
+    // khách kể cả khi sale chỉ có CON (MẸ không được phân công): khi đó tier
+    // đại diện nhóm lấy theo thành viên mạnh nhất (KEY > NON).
     const saleGroupCustomerIds = new Map<string, Set<number>>();
-    const saleGroupHasMother = new Map<string, boolean>();
-    const saleGroupHasChild = new Map<string, boolean>();
-
     for (const row of mapped) {
       const key = `${row.saleId}_${row.groupId}`;
       const set = saleGroupCustomerIds.get(key) ?? new Set<number>();
       set.add(row.customerId);
       saleGroupCustomerIds.set(key, set);
-
-      if (row.parentCustomerId == null) {
-        saleGroupHasMother.set(key, true);
-      } else {
-        saleGroupHasChild.set(key, true);
-      }
     }
-
     for (const row of mapped) {
       const key = `${row.saleId}_${row.groupId}`;
-      const isGrouped = Boolean(
-        saleGroupHasMother.get(key) && saleGroupHasChild.get(key),
-      );
-      if (isGrouped) {
-        row.groupSize = saleGroupCustomerIds.get(key)?.size ?? 1;
-      } else {
-        // Không đủ cặp Mẹ-Con trong sale này -> coi như khách độc lập
-        row.groupId = row.customerId;
-        row.parentCustomerId = null;
-        row.parentCustomerCode = null;
-        row.groupRole = null;
-        row.groupSize = 1;
-      }
+      row.groupSize = saleGroupCustomerIds.get(key)?.size ?? 1;
     }
     return mapped;
   }
@@ -645,22 +629,32 @@ export class CustomerKpiReportsService {
     const toExclusive = `${this.shiftDate(today, 1)} 00:00:00`;
 
     // Mọi sale trong phạm vi đều có ô số liệu (kể cả 0 đơn) — thiếu ô sẽ bị
-    // hiểu là "chưa nạp dữ liệu" và trả no_data oan. Đếm luôn tổng khách theo
-    // loại để FE hiện "KEY x/y · NON x/y".
+    // hiểu là "chưa nạp dữ liệu" và trả no_data oan. Từ 27/11/2026, "x/y khách"
+    // đếm theo NHÓM MẸ/CON (một nhóm = một khách) và tier đại diện lấy theo MẸ.
+    const groupBuckets = groupBySaleGroup(assignments, {
+      saleId: (row) => row.saleId,
+      groupId: (row) => row.groupId,
+      customerId: (row) => row.customerId,
+      tier: (row) => row.customerTier,
+      isMother: (row) => row.parentCustomerId == null,
+    });
     const totalCustomersBySale = new Map<number, number>();
     const totalBySaleTier = new Map<number, SaleTierTotals>();
-    const tierByAssignment = new Map<number, string | null>();
-    for (const row of assignments) {
+    const groupTierByKey = new Map<string, 'KEY' | 'NON' | null>();
+    const groupKeyByAssignment = new Map<number, string>();
+    for (const bucket of groupBuckets) {
       totalCustomersBySale.set(
-        row.saleId,
-        (totalCustomersBySale.get(row.saleId) ?? 0) + 1,
+        bucket.saleId,
+        (totalCustomersBySale.get(bucket.saleId) ?? 0) + 1,
       );
-      tierByAssignment.set(row.assignmentId, row.customerTier);
-      const totals = totalBySaleTier.get(row.saleId) ?? { key: 0, non: 0 };
-      const tier = normalizedTier(row.customerTier);
-      if (tier === 'KEY') totals.key += 1;
-      else if (tier === 'NON') totals.non += 1;
-      totalBySaleTier.set(row.saleId, totals);
+      groupTierByKey.set(bucket.key, bucket.tier);
+      for (const member of bucket.members) {
+        groupKeyByAssignment.set(member.assignmentId, bucket.key);
+      }
+      const totals = totalBySaleTier.get(bucket.saleId) ?? { key: 0, non: 0 };
+      if (bucket.tier === 'KEY') totals.key += 1;
+      else if (bucket.tier === 'NON') totals.non += 1;
+      totalBySaleTier.set(bucket.saleId, totals);
     }
     const buckets = new Map<number, SaleSuggestionBucket>();
     for (const saleId of totalCustomersBySale.keys()) {
@@ -699,7 +693,6 @@ export class CustomerKpiReportsService {
       }
     }
     if (assignmentByContact.size === 0) {
-      this.propagateGroupOrderSuggestions(assignments, buckets, byAssignment);
       return {
         byAssignment,
         bySale: this.finalizeSaleSuggestions(
@@ -764,10 +757,12 @@ export class CustomerKpiReportsService {
           non: emptySuggestionBucket(),
         };
         buckets.set(saleId, bucket);
-        // Cộng vào ô tổng VÀ ô loại khách của dòng phân công đã ghép được.
-        // Khách chưa xác định loại chỉ vào ô tổng — cùng luật với `tierBreakdown`
+        // Cộng vào ô tổng VÀ ô loại khách theo NHÓM của dòng phân công đã ghép.
+        // Nhóm chưa xác định loại chỉ vào ô tổng — cùng luật với `tierBreakdown`
         // của engine (không đoán bừa thành NON).
-        const tier = normalizedTier(tierByAssignment.get(assignmentId));
+        const groupKey =
+          groupKeyByAssignment.get(assignmentId) ?? `${saleId}|${assignmentId}`;
+        const tier = groupTierByKey.get(groupKey) ?? null;
         const targets =
           tier === 'KEY'
             ? [bucket, bucket.key]
@@ -778,7 +773,8 @@ export class CustomerKpiReportsService {
           target.count += 1;
           target.totalValue += value;
           target.orderIds.add(Number(row.orderId));
-          target.assignmentIds.add(assignmentId);
+          // Set: nhiều đơn/nhiều thành viên cùng nhóm vẫn chỉ là 1 khách.
+          target.groupKeys.add(groupKey);
           if (!target.latest || day > target.latest) target.latest = day;
         }
 
@@ -796,7 +792,6 @@ export class CustomerKpiReportsService {
       }
     }
 
-    this.propagateGroupOrderSuggestions(assignments, buckets, byAssignment);
     return {
       byAssignment,
       bySale: this.finalizeSaleSuggestions(
@@ -805,46 +800,6 @@ export class CustomerKpiReportsService {
         totalBySaleTier,
       ),
     };
-  }
-
-  /**
-   * TC6 "gợi ý đơn hàng" cấp sale: nếu MẸ/1 thành viên trong nhóm có đơn chưa
-   * chốt thì mọi CON cùng nhóm đều được tính vào "x/y khách có đơn". Số lượng
-   * đơn/giá trị (`count`/`totalValue`) vẫn đếm thực tế, KHÔNG nhân bản.
-   */
-  private propagateGroupOrderSuggestions(
-    assignments: AssignmentRow[],
-    buckets: Map<number, SaleSuggestionBucket>,
-    byAssignment: Map<number, CustomerOrderSuggestion>,
-  ): void {
-    const membersBySaleGroup = new Map<string, AssignmentRow[]>();
-    for (const row of assignments) {
-      const key = `${row.saleId}|${row.groupId}`;
-      const list = membersBySaleGroup.get(key) ?? [];
-      list.push(row);
-      membersBySaleGroup.set(key, list);
-    }
-    for (const members of membersBySaleGroup.values()) {
-      const distinctCustomers = new Set(
-        members.map((member) => member.customerId),
-      );
-      const hasChild = members.some((member) => member.parentCustomerId != null);
-      if (distinctCustomers.size <= 1 && !hasChild) continue;
-      const groupHasOrders = members.some(
-        (member) => (byAssignment.get(member.assignmentId)?.count ?? 0) > 0,
-      );
-      if (!groupHasOrders) continue;
-      for (const member of members) {
-        const bucket = buckets.get(member.saleId);
-        if (!bucket) continue;
-        bucket.assignmentIds.add(member.assignmentId);
-        const tier = normalizedTier(member.customerTier);
-        if (tier === 'KEY') bucket.key.assignmentIds.add(member.assignmentId);
-        else if (tier === 'NON') {
-          bucket.non.assignmentIds.add(member.assignmentId);
-        }
-      }
-    }
   }
 
   /**
@@ -865,7 +820,7 @@ export class CustomerKpiReportsService {
       totalValue: roundTo(bucket.totalValue, 2),
       latestOrderDate: bucket.latest,
       orderCount: bucket.orderIds.size,
-      customersWithOrders: bucket.assignmentIds.size,
+      customersWithOrders: bucket.groupKeys.size,
       totalCustomers,
     });
     const bySale = new Map<number, SaleOrderSuggestion>();
@@ -876,7 +831,7 @@ export class CustomerKpiReportsService {
         totalValue: roundTo(bucket.totalValue, 2),
         latestOrderDate: bucket.latest,
         orderCount: bucket.orderIds.size,
-        customersWithOrders: bucket.assignmentIds.size,
+        customersWithOrders: bucket.groupKeys.size,
         totalCustomers: totalCustomersBySale.get(saleId) ?? 0,
         windowDays: ORDER_SUGGESTION_WINDOW_DAYS,
         byTier: {
@@ -1660,7 +1615,9 @@ export class CustomerKpiReportsService {
     // sale chưa map mã — khác với "khách không mua gì" ({quantity: 0}).
     const revenueForRow = (
       row: AssignmentRow,
-    ): { tier: string | null; quantity: number; lineTotal: number } | undefined => {
+    ):
+      | { tier: string | null; quantity: number; lineTotal: number }
+      | undefined => {
       if (!revenue || revenue.salesWithoutMapping.has(row.saleId)) {
         return undefined;
       }
@@ -1673,27 +1630,25 @@ export class CustomerKpiReportsService {
     };
 
     // ── Bằng chứng nhóm MẸ/CON, tính MỘT lần cho mỗi (sale, nhóm) ──
-    // Chỉ dựng khi nhóm có >1 khách hoặc có dòng CON. Khách đứng riêng (kể cả
-    // khách một mã bị gán nhiều phòng trong cùng sale) giữ nguyên cách chấm
-    // từng assignment như trước — không đổi hành vi ngoài phạm vi khách gộp.
+    // Dựng khi nhóm có >1 dòng phân công hoặc có dòng CON. Cùng một khách bị
+    // gán nhiều phòng trong cùng sale cũng là một nhóm: gộp activity/lịch hẹn
+    // thay vì chấm lệch nhau tuỳ dòng. Khách đứng riêng 1 dòng giữ nguyên.
     const groupMembersBySale = new Map<string, AssignmentRow[]>();
-    const groupCustomerIdsBySale = new Map<string, Set<number>>();
     for (const [saleId, saleCustomers] of customersBySale) {
       for (const row of saleCustomers) {
         const key = `${saleId}|${row.groupId}`;
         const list = groupMembersBySale.get(key) ?? [];
         list.push(row);
         groupMembersBySale.set(key, list);
-        const ids = groupCustomerIdsBySale.get(key) ?? new Set<number>();
-        ids.add(row.customerId);
-        groupCustomerIdsBySale.set(key, ids);
       }
     }
     const groupEvidenceBySale = new Map<string, GroupEvidence>();
     for (const [key, members] of groupMembersBySale) {
-      const customerCount = groupCustomerIdsBySale.get(key)?.size ?? 0;
       const hasChild = members.some((row) => row.parentCustomerId != null);
-      if (customerCount <= 1 && !hasChild) continue;
+      // Nhóm >1 dòng phân công cũng gộp bằng chứng: cùng một khách ở 2 phòng
+      // ban trong một sale là MỘT khách — không được lấy bằng chứng nửa này
+      // nửa kia tuỳ dòng đại diện.
+      if (members.length <= 1 && !hasChild) continue;
       const inputs: GroupMemberEvidenceInput[] = members.map((row) => ({
         customerId: row.customerId,
         tier: row.customerTier,
@@ -1758,8 +1713,7 @@ export class CustomerKpiReportsService {
       return {
         quantity: evidence?.revenue.quantity ?? own?.quantity ?? 0,
         lineTotal: evidence?.revenue.lineTotal ?? own?.lineTotal ?? 0,
-        hasRevenue:
-          evidence?.revenue.hasRevenue ?? (own?.quantity ?? 0) > 0,
+        hasRevenue: evidence?.revenue.hasRevenue ?? (own?.quantity ?? 0) > 0,
       };
     };
     const revenueStatusFor = (
@@ -1862,8 +1816,10 @@ export class CustomerKpiReportsService {
       // Doanh thu cấp sale: giữ số tiền/số phiếu của từng dòng, thêm cờ
       // `reached` theo nhóm cùng tier để "Khách KEY x/y" tính cả CON nhờ MẸ.
       const groupIdByCustomerId = new Map<number, number>();
+      const motherByCustomerId = new Map<number, boolean>();
       for (const row of saleCustomers) {
         groupIdByCustomerId.set(row.customerId, row.groupId);
+        motherByCustomerId.set(row.customerId, row.parentCustomerId == null);
       }
       const revenueCustomers: RevenueCustomerInput[] = (
         revenue?.bySale.get(saleId) ?? []
@@ -1880,8 +1836,28 @@ export class CustomerKpiReportsService {
             : tier === 'NON'
               ? evidence?.revenue.nonReached
               : undefined;
-        return { ...row, reached };
+        return {
+          ...row,
+          reached,
+          // rollupRevenue đếm "Khách KEY x/y" theo nhóm (MẸ + CON = 1).
+          groupId: groupId ?? row.customerId,
+          isMother: motherByCustomerId.get(row.customerId) ?? false,
+        };
       });
+
+      // Nhóm khách của sale — đơn vị đếm của mọi "x/y khách" từ 27/11/2026.
+      // Tier đại diện: MẸ trước, không có MẸ trong sale thì mạnh nhất.
+      const saleGroups = groupBySaleGroup(saleCustomers, {
+        saleId: (row) => row.saleId,
+        groupId: (row) => row.groupId,
+        customerId: (row) => row.customerId,
+        tier: (row) => row.customerTier,
+        isMother: (row) => row.parentCustomerId == null,
+      });
+      const groupTierByKey = new Map<string, 'KEY' | 'NON' | null>();
+      for (const bucket of saleGroups) {
+        groupTierByKey.set(bucket.key, bucket.tier);
+      }
 
       for (const definition of definitions) {
         const perCustomer = saleCustomers.map((row) => {
@@ -1914,6 +1890,24 @@ export class CustomerKpiReportsService {
           };
         });
 
+        // Một dòng/NHÓM cho scoreSale: cả nhóm MẸ/CON là MỘT khách trong mọi
+        // mẫu số "x/y khách". Dòng đại diện = MẸ (hoặc mạnh nhất) — bằng chứng
+        // đã đồng nhất giữa các thành viên nên không mất dữ liệu. Target giữ
+        // nguyên cách resolve của dòng đại diện; `customerTargets` bên dưới vẫn
+        // lấy từ TOÀN BỘ dòng để không đổi cách cộng chỉ tiêu doanh số.
+        const groupPool = groupBySaleGroup(perCustomer, {
+          saleId: (c) => c.row.saleId,
+          groupId: (c) => c.row.groupId,
+          customerId: (c) => c.row.customerId,
+          tier: (c) => c.row.customerTier,
+          isMother: (c) => c.row.parentCustomerId == null,
+        }).map((bucket) => ({
+          days: bucket.representative.days,
+          targetValue: bucket.representative.targetValue,
+          debtBalance: bucket.representative.debtBalance,
+          tier: bucket.tier,
+        }));
+
         const customerTargets = perCustomer
           .map((c) =>
             targets.get(`${saleId}|${c.row.customerId}|${definition.key}`),
@@ -1935,13 +1929,7 @@ export class CustomerKpiReportsService {
         saleCriteria.push(
           this.scoring.scoreSale(
             definition,
-            perCustomer.map((c) => ({
-              days: c.days,
-              targetValue: c.targetValue,
-              debtBalance: c.debtBalance,
-              // Loại khách của dòng phân công — để tách "đạt x/y" theo KEY/NON
-              tier: c.row.customerTier,
-            })),
+            groupPool,
             effectiveSaleTarget,
             saleInfo?.zaloLinked ?? false,
             fromDate,
@@ -1986,6 +1974,9 @@ export class CustomerKpiReportsService {
           }
         } else {
           let demoted = 0;
+          // Ghi đè theo khách nhưng "x/y khách" đếm theo NHÓM: một nhóm chỉ bị
+          // trừ MỘT lần dù nhiều CON cùng bị ghi đè.
+          const demotedGroups = new Set<string>();
           for (const pc of perCustomer) {
             const customerOverride = this.findOverride(
               overrides,
@@ -1995,11 +1986,14 @@ export class CustomerKpiReportsService {
               months,
             );
             if (this.applyCustomerOverride(pc.criterion, customerOverride)) {
+              const groupKey = `${saleId}|${pc.row.groupId}`;
+              if (demotedGroups.has(groupKey)) continue;
+              demotedGroups.add(groupKey);
               demoted += 1;
               // Hạ luôn ô "đạt" của đúng loại khách, không chỉ dòng tổng
               this.demoteTierProgress(
                 saleCriteria[saleCriteria.length - 1],
-                pc.row.customerTier,
+                groupTierByKey.get(groupKey) ?? null,
               );
             }
           }
@@ -2483,20 +2477,27 @@ export class CustomerKpiReportsService {
       tierSummary: CustomerTierSummary;
     }[];
   }): SaleRevenueRow {
-    const tierOf = (row: { row: AssignmentRow }) =>
-      (row.row.customerTier ?? '').toUpperCase();
-    const keyRows = entry.customers.filter((row) => tierOf(row) === 'KEY');
-    const nonRows = entry.customers.filter((row) => tierOf(row) === 'NON');
+    // Đếm theo NHÓM: MẸ + 3 CON = 1 khách. Dòng đại diện (MẸ) mang tierSummary
+    // của nhóm; bằng chứng đã đồng nhất nên kết luận đạt/trượt dùng đại diện.
+    const groups = groupBySaleGroup(entry.customers, {
+      saleId: (customer) => customer.row.saleId,
+      groupId: (customer) => customer.row.groupId,
+      customerId: (customer) => customer.row.customerId,
+      tier: (customer) => customer.row.customerTier,
+      isMother: (customer) => customer.row.parentCustomerId == null,
+    });
+    const keyGroups = groups.filter((group) => group.tier === 'KEY');
+    const nonGroups = groups.filter((group) => group.tier === 'NON');
     const detail =
       entry.criteria.find((criterion) => criterion.revenue)?.revenue ?? null;
     return {
       keyCustomers: detail?.keyCustomers ?? {
         reached: 0,
-        total: keyRows.length,
+        total: keyGroups.length,
       },
       nonCustomers: detail?.nonCustomers ?? {
         reached: 0,
-        total: nonRows.length,
+        total: nonGroups.length,
       },
       dsoKey: detail?.dsoKey ?? null,
       dsoNon: detail?.dsoNon ?? null,
@@ -2507,17 +2508,21 @@ export class CustomerKpiReportsService {
       verdict: detail?.verdict ?? null,
       // "x/y khách KEY đạt toàn bộ tiêu chí" + trung bình tiêu chí khách NON
       keyFullyPassed: {
-        passed: keyRows.filter((row) => row.tierSummary.verdict === 'pass')
-          .length,
-        total: keyRows.length,
+        passed: keyGroups.filter(
+          (group) => group.representative.tierSummary.verdict === 'pass',
+        ).length,
+        total: keyGroups.length,
       },
       nonCriteria: {
-        passed: nonRows.reduce((acc, row) => acc + row.tierSummary.passed, 0),
-        applicable: nonRows.reduce(
-          (acc, row) => acc + row.tierSummary.applicable,
+        passed: nonGroups.reduce(
+          (acc, group) => acc + group.representative.tierSummary.passed,
           0,
         ),
-        customers: nonRows.length,
+        applicable: nonGroups.reduce(
+          (acc, group) => acc + group.representative.tierSummary.applicable,
+          0,
+        ),
+        customers: nonGroups.length,
       },
     };
   }
@@ -2873,10 +2878,7 @@ export class CustomerKpiReportsService {
       (page - 1) * pageSize,
       page * pageSize,
     );
-    interactions = await enrichWithGroupCareStage(
-      pagedCustomers,
-      interactions,
-    );
+    interactions = await enrichWithGroupCareStage(pagedCustomers, interactions);
     const paged = pagedCustomers.map((customer) => {
       const interaction = interactions.get(customer.row.assignmentId);
       return {

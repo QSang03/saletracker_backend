@@ -26,6 +26,7 @@ import { KpiSaleDirectoryService } from './kpi-sale-directory.service';
 import { KpiCustomerNamesService } from './kpi-customer-names.service';
 import { CustomerAppointmentsService } from './customer-appointments.service';
 import { groupRoleOf } from './customer-group.helper';
+import { GroupBucket, groupBySaleGroup } from './kpi-group-count';
 import {
   FiscalQuarter,
   fiscalQuarterOf,
@@ -100,7 +101,9 @@ interface CoverageSummary {
  * Luật chấm:
  *   - Chỉ lịch `completed`, `mapping_status='matched'`, có `checkin_at`.
  *   - Ngày tính theo `checkin_at` (giờ VN), không theo `scheduled_at`.
- *   - KPI đếm KHÁCH DISTINCT; gặp nhiều lần chỉ tăng `visitCount`.
+ *   - KPI đếm KHÁCH DISTINCT; gặp nhiều lần chỉ tăng `visitCount`. Từ
+ *     27/11/2026 khách gộp MẸ/CON là MỘT khách (MẸ + 3 CON = 1); danh sách
+ *     vẫn trả từng dòng để hiện badge/thao tác.
  *   - Quý theo năm tài chính: Q1=4–6, Q2=7–9, Q3=10–12, Q4=1–3.
  *
  * Chỉ tiêu:
@@ -229,15 +232,14 @@ export class KpiVisitCoverageService {
       where: { sale_id: saleId },
       relations: ['customer', 'customer.parent'],
     });
-    return assignments
+    const rows: AssignmentRow[] = assignments
       .filter(
         (assignment) =>
           assignment.customer &&
           assignment.customer.status !== CustomerStatus.DELETED,
       )
       .map((assignment) => {
-        const parentCustomerId =
-          assignment.customer.parent_customer_id ?? null;
+        const parentCustomerId = assignment.customer.parent_customer_id ?? null;
         return {
           assignmentId: assignment.id,
           customerId: assignment.customer_id,
@@ -255,8 +257,7 @@ export class KpiVisitCoverageService {
           lastAppointmentCode: null,
           parentCustomerId,
           groupId: parentCustomerId ?? assignment.customer_id,
-          parentCustomerCode:
-            assignment.customer.parent?.customer_code ?? null,
+          parentCustomerCode: assignment.customer.parent?.customer_code ?? null,
           groupRole: groupRoleOf(
             parentCustomerId,
             assignment.customer.customer_role,
@@ -265,6 +266,7 @@ export class KpiVisitCoverageService {
           visitInheritedQuarter: false,
         };
       });
+    return rows;
   }
 
   private async loadVisits(
@@ -384,40 +386,59 @@ export class KpiVisitCoverageService {
         // Số lần gặp vẫn của RIÊNG khách để summary không nhân đôi lượt gặp.
         visitCountMonth: visit?.monthCount ?? 0,
         visitCountQuarter: visit?.quarterCount ?? 0,
-        lastVisitMonthAt:
-          visit?.lastMonthAt ?? groupVisit?.lastMonthAt ?? null,
+        lastVisitMonthAt: visit?.lastMonthAt ?? groupVisit?.lastMonthAt ?? null,
         lastVisitQuarterAt:
           visit?.lastQuarterAt ?? groupVisit?.lastQuarterAt ?? null,
         lastAppointmentCode:
-          visit?.lastAppointmentCode ??
-          groupVisit?.lastAppointmentCode ??
-          null,
+          visit?.lastAppointmentCode ?? groupVisit?.lastAppointmentCode ?? null,
         visitInheritedMonth: !ownMonth && groupMonth,
         visitInheritedQuarter: !ownQuarter && groupQuarter,
       };
     });
   }
 
+  /**
+   * Gom dòng phân công thành NHÓM khách gộp. Từ 27/11/2026 mọi số "x/y khách"
+   * của trang này đếm theo nhóm: MẸ + 3 CON = 1 khách (không phải 4). Tier đại
+   * diện lấy theo MẸ; không có MẸ trong sale thì mạnh nhất (KEY > NON).
+   */
+  private groupRows(rows: AssignmentRow[]): GroupBucket<AssignmentRow>[] {
+    return groupBySaleGroup(rows, {
+      // Mọi dòng đều thuộc một sale (dịch vụ nhận đúng 1 saleId) — saleId chỉ
+      // dùng để dựng khoá, không ảnh hưởng kết quả.
+      saleId: () => 0,
+      groupId: (row) => row.groupId,
+      customerId: (row) => row.customerId,
+      tier: (row) => row.tier,
+      isMother: (row) => row.parentCustomerId == null,
+    });
+  }
+
   private summarize(
-    rows: AssignmentRow[],
+    groups: GroupBucket<AssignmentRow>[],
     visitCountMonth: number,
     visitCountQuarter: number,
   ): CoverageSummary {
-    const visitedMonth = rows.filter((row) => row.visitedMonth).length;
-    const visitedQuarter = rows.filter((row) => row.visitedQuarter).length;
+    const visitedMonth = groups.filter((group) =>
+      group.members.some((row) => row.visitedMonth),
+    ).length;
+    const visitedQuarter = groups.filter((group) =>
+      group.members.some((row) => row.visitedQuarter),
+    ).length;
+    const totalCustomers = groups.length;
     return {
-      totalCustomers: rows.length,
+      totalCustomers,
       visitedMonth,
       visitedQuarter,
       visitCountMonth,
       visitCountQuarter,
       coverageMonthPct:
-        rows.length > 0
-          ? Math.round((visitedMonth / rows.length) * 1000) / 10
+        totalCustomers > 0
+          ? Math.round((visitedMonth / totalCustomers) * 1000) / 10
           : null,
       coverageQuarterPct:
-        rows.length > 0
-          ? Math.round((visitedQuarter / rows.length) * 1000) / 10
+        totalCustomers > 0
+          ? Math.round((visitedQuarter / totalCustomers) * 1000) / 10
           : null,
     };
   }
@@ -586,15 +607,15 @@ export class KpiVisitCoverageService {
       (visit) =>
         visit.customer_id && assignedCustomerIds.has(visit.customer_id),
     );
-    // Cùng một khách có thể có 2 assignment (2 phòng) — ưu tiên KEY khi cộng
-    // lượt gặp theo nhóm để không đếm trùng một lịch.
-    const tierByCustomer = new Map<number, 'KEY' | 'NON'>();
-    for (const assignment of assignments) {
-      if (
-        assignment.tier === 'KEY' ||
-        !tierByCustomer.has(assignment.customerId)
-      ) {
-        tierByCustomer.set(assignment.customerId, assignment.tier);
+    // Lượt gặp vẫn là số lịch thực tế (không đếm theo nhóm), nhưng quy về
+    // tier ĐẠI DIỆN của nhóm để khớp card "Khách KEY/NON" — CON trong nhóm MẸ
+    // KEY không còn làm lượt gặp nhảy sang NON.
+    const groups = this.groupRows(enriched);
+    const groupTierByCustomer = new Map<number, 'KEY' | 'NON'>();
+    for (const group of groups) {
+      if (!group.tier) continue;
+      for (const member of group.members) {
+        groupTierByCustomer.set(member.customerId, group.tier);
       }
     }
     const tierVisits = {
@@ -604,7 +625,7 @@ export class KpiVisitCoverageService {
     let monthVisitCount = 0;
     for (const visit of relevantVisits) {
       const tier = visit.customer_id
-        ? tierByCustomer.get(visit.customer_id)
+        ? groupTierByCustomer.get(visit.customer_id)
         : undefined;
       if (!tier) continue;
       tierVisits[tier].quarter += 1;
@@ -616,19 +637,19 @@ export class KpiVisitCoverageService {
     }
 
     const total = this.summarize(
-      enriched,
+      groups,
       monthVisitCount,
       relevantVisits.length,
     );
-    const keyRows = enriched.filter((row) => row.tier === 'KEY');
-    const nonRows = enriched.filter((row) => row.tier === 'NON');
+    const keyGroups = groups.filter((group) => group.tier === 'KEY');
+    const nonGroups = groups.filter((group) => group.tier === 'NON');
     const keyTotal = this.summarize(
-      keyRows,
+      keyGroups,
       tierVisits.KEY.month,
       tierVisits.KEY.quarter,
     );
     const nonTotal = this.summarize(
-      nonRows,
+      nonGroups,
       tierVisits.NON.month,
       tierVisits.NON.quarter,
     );
