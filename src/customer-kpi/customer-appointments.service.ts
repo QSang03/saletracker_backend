@@ -537,6 +537,7 @@ export class CustomerAppointmentsService implements OnModuleInit {
       )
         reason = 'Chưa xác định duy nhất mã sale lịch hẹn cho nhân viên.';
       if (
+        !reason &&
         unresolved.some(
           (e) =>
             (e.user_id === a.saleId ||
@@ -545,9 +546,10 @@ export class CustomerAppointmentsService implements OnModuleInit {
               )) &&
             e.status === 'completed' &&
             !!e.checkin_at &&
-            (!normAppointmentCode(e.customer_code) ||
+            ((normAppointmentCode(e.customer_code) &&
               normAppointmentCode(e.customer_code) ===
-                normAppointmentCode(a.customerCode)) &&
+                normAppointmentCode(a.customerCode)) ||
+              (e.customer_id && e.customer_id === a.customerId)) &&
             (e.checkin_at || e.scheduled_at).slice(0, 10) >= from &&
             (e.checkin_at || e.scheduled_at).slice(0, 10) <= to,
         )

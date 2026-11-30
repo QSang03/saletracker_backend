@@ -1950,7 +1950,17 @@ export class CustomerKpiReportsService {
             orderSuggestions?.bySale.get(saleId) ?? null,
             saleCustomers
               .map((c) => appointmentReasons.get(c.assignmentId))
-              .find(Boolean),
+              .find(
+                (r) =>
+                  r &&
+                  r !== 'Có lịch hẹn chưa đối chiếu được sale/khách hàng.',
+              ) ??
+              (saleCustomers.length > 0 &&
+              saleCustomers.every((c) =>
+                Boolean(appointmentReasons.get(c.assignmentId)),
+              )
+                ? appointmentReasons.get(saleCustomers[0].assignmentId)
+                : undefined),
             slaCounts.get(saleId) ?? 0,
           ),
         );

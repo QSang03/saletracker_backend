@@ -684,17 +684,25 @@ export class CustomerKpiScoringService {
 
     // Lịch hẹn độc lập với liên kết Zalo; chấm trước nhánh lọc ngày đo được.
     if (definition.metric === 'movement_report') {
-      if (appointmentUnavailableReason)
-        return { ...base, reason: appointmentUnavailableReason };
       const reported = days.filter(
         (row) => (row.movement_count ?? 0) > 0 && row.stat_date >= fromDate,
       );
+      if (reported.length > 0) {
+        return {
+          ...base,
+          // Cấp khách chỉ hỏi "có gặp hay chưa"; ngưỡng số khách/% là cấp sale.
+          targetValue: 1,
+          status: 'pass',
+          actualValue: 1,
+        };
+      }
+      if (appointmentUnavailableReason)
+        return { ...base, reason: appointmentUnavailableReason };
       return {
         ...base,
-        // Cấp khách chỉ hỏi "có gặp hay chưa"; ngưỡng số khách/% là cấp sale.
         targetValue: 1,
-        status: reported.length > 0 ? 'pass' : 'fail',
-        actualValue: reported.length > 0 ? 1 : 0,
+        status: 'fail',
+        actualValue: 0,
       };
     }
 
