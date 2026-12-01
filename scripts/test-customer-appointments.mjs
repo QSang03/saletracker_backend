@@ -35,6 +35,7 @@ const users = [{ id: 57, employeeCode: 'NKDS55', deletedAt: null }];
 const customers = [
   { id: 8, customer_code: 'HQC_TEST', sap_code: 'C8', status: 'active' },
   { id: 9, customer_code: 'HQC_TEST', sap_code: 'C9', status: 'active' },
+  { id: 10, customer_code: 'HQS_Q08_SM_ATIC', sap_code: 'C1', status: 'active' },
 ];
 const appointment = (o = {}) => ({
   appointment_id: 6,
@@ -155,6 +156,120 @@ await test('not_completed checked_in is preserved for web', () =>
       report(appointment({ status: 'checked_in' })),
     )[0].appointment.status,
     'checked_in',
+  ));
+
+// Fallback tạm: trích mã KH từ customer.name khi nguồn trả code rỗng.
+const fallbackCustomers = [
+  { id: 20, customer_code: 'HQS_Q08_SM_ATIC', sap_code: 'C1', status: 'active' },
+  {
+    id: 21,
+    customer_code: 'HQC_TPH_SM_GOLDENSTAR-ATHANH',
+    sap_code: 'C2',
+    status: 'active',
+  },
+  { id: 22, customer_code: 'HQS_Q08_SM_DUP', sap_code: 'C4', status: 'active' },
+  { id: 23, customer_code: 'HQS_Q08_SM_DUP', sap_code: 'C5', status: 'active' },
+  { id: 24, customer_code: 'HQS_Q08_SM_GONE', sap_code: 'C6', status: 'deleted' },
+];
+await test('code-like clusters are extracted from customer name', () =>
+  assert.deepEqual(policy.deriveCustomerCodeCandidates('HQS_Q08_GP_GIAPHPVIET-'), [
+    'HQS_Q08_GP_GIAPHPVIET',
+  ]));
+await test('dot/diacritic name normalizes to the catalog code shape', () =>
+  assert.deepEqual(
+    policy.deriveCustomerCodeCandidates('HQC_TPH_SM_GOLDENSTAR-A.Thành-'),
+    ['HQC_TPH_SM_GOLDENSTAR-ATHANH'],
+  ));
+await test('short or name-like text is never treated as a code', () => {
+  assert.deepEqual(policy.deriveCustomerCodeCandidates('Hhc'), []);
+  assert.deepEqual(
+    policy.deriveCustomerCodeCandidates('CÔNG TY TNHH HỒNG LÂN'),
+    [],
+  );
+  assert.deepEqual(policy.deriveCustomerCodeCandidates('HQS_Q08_X'), []);
+});
+await test('two code clusters produce two candidates in order', () =>
+  assert.deepEqual(
+    policy.deriveCustomerCodeCandidates(
+      'HQS_Q08_SM_ATIC và HQS_Q08_SM_LEPHAN',
+    ),
+    ['HQS_Q08_SM_ATIC', 'HQS_Q08_SM_LEPHAN'],
+  ));
+await test('name-extracted code matches exactly one catalog customer', () =>
+  assert.deepEqual(
+    policy.resolveAppointmentCustomerFromName(
+      'HQS_Q08_SM_ATIC',
+      null,
+      fallbackCustomers,
+    ),
+    { customerId: 20, status: 'matched', code: 'HQS_Q08_SM_ATIC' },
+  ));
+await test('lowercase name still matches after normalization', () =>
+  assert.equal(
+    policy.resolveAppointmentCustomerFromName(
+      'hqs_q08_sm_atic',
+      null,
+      fallbackCustomers,
+    ).customerId,
+    20,
+  ));
+await test('dot/diacritic name matches relaxed catalog code', () =>
+  assert.equal(
+    policy.resolveAppointmentCustomerFromName(
+      'HQC_TPH_SM_GOLDENSTAR-A.Thành-',
+      null,
+      fallbackCustomers,
+    ).customerId,
+    21,
+  ));
+await test('provider SAP constraint applies to name-derived codes too', () => {
+  assert.equal(
+    policy.resolveAppointmentCustomerFromName(
+      'HQS_Q08_SM_ATIC',
+      'C1',
+      fallbackCustomers,
+    ).customerId,
+    20,
+  );
+  assert.equal(
+    policy.resolveAppointmentCustomerFromName(
+      'HQS_Q08_SM_ATIC',
+      'C9',
+      fallbackCustomers,
+    ).status,
+    'unmatched_customer',
+  );
+});
+await test('duplicate catalog code without SAP stays ambiguous', () =>
+  assert.equal(
+    policy.resolveAppointmentCustomerFromName(
+      'HQS_Q08_SM_DUP',
+      null,
+      fallbackCustomers,
+    ).status,
+    'ambiguous_customer',
+  ));
+await test('deleted customers are never matched by the name fallback', () =>
+  assert.equal(
+    policy.resolveAppointmentCustomerFromName(
+      'HQS_Q08_SM_GONE',
+      null,
+      fallbackCustomers,
+    ).status,
+    'unmatched_customer',
+  ));
+await test('code absent from catalog is still returned for visibility', () =>
+  assert.deepEqual(
+    policy.resolveAppointmentCustomerFromName(
+      'HQS_Q08_GP_GIAPHPVIET-',
+      null,
+      fallbackCustomers,
+    ),
+    {
+      customerId: null,
+      status: 'unmatched_customer',
+      code: 'HQS_Q08_GP_GIAPHPVIET',
+    },
   ));
 
 // Transactional in-memory adapter exercises actual sync orchestration, not a copy of it.
@@ -550,6 +665,46 @@ await test('unidentified completed visit cannot make customers fail unfairly', a
     '2026-11-10',
   );
   assert.ok(reasons.get(1)?.includes('đối chiếu'));
+});
+await test('name-embedded code falls back to catalog customer when source omits code', async () => {
+  reportValue = report(
+    appointment({
+      updated_at: '2026-11-10 14:00:00',
+      customer: { code: null, erp_cc: null, name: 'HQS_Q08_SM_ATIC' },
+    }),
+  );
+  await service.sync();
+  assert.equal(stored[0].customer_id, 10);
+  assert.equal(stored[0].customer_code, 'HQS_Q08_SM_ATIC');
+  assert.equal(stored[0].customer_code_source, 'name_regex');
+  assert.equal(stored[0].mapping_status, 'matched');
+  assert.equal(service.dto(stored[0]).customerCodeSource, 'name_regex');
+  assert.equal(service.dto(stored[0]).qualifiesAsVisit, true);
+});
+await test('provider code always wins over the name fallback on the next sync', async () => {
+  reportValue = report(
+    appointment({
+      updated_at: '2026-11-10 15:00:00',
+      customer: { code: 'HQC_TEST', erp_cc: 'C8', name: 'HQS_Q08_SM_ATIC' },
+    }),
+  );
+  await service.sync();
+  assert.equal(stored[0].customer_id, 8);
+  assert.equal(stored[0].customer_code, 'HQC_TEST');
+  assert.equal(stored[0].customer_code_source, null);
+});
+await test('code absent from catalog is stored for visibility but stays unmatched', async () => {
+  reportValue = report(
+    appointment({
+      updated_at: '2026-11-10 16:00:00',
+      customer: { code: null, erp_cc: null, name: 'HQS_Q01_TN_SDI' },
+    }),
+  );
+  await service.sync();
+  assert.equal(stored[0].customer_id, null);
+  assert.equal(stored[0].customer_code, 'HQS_Q01_TN_SDI');
+  assert.equal(stored[0].customer_code_source, 'name_regex');
+  assert.equal(stored[0].mapping_status, 'unmatched_customer');
 });
 await test('cross-origin provider photo is never fetched', async () => {
   const photos = new CustomerAppointmentsService({});

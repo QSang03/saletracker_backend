@@ -20,6 +20,10 @@ export class CustomerAppointment {
   @Column({ type: 'int', nullable: true }) user_id: number | null;
   @Column({ type: 'int', nullable: true }) customer_id: number | null;
   @Column({ type: 'varchar', length: 64 }) customer_code: string;
+  // 'name_regex' khi customer_code được trích từ customer.name do nguồn thiếu
+  // mã; null khi mã đến thẳng từ nguồn (hoặc không có mã).
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  customer_code_source: string | null;
   @Column({ type: 'varchar', length: 32 }) sap_code: string;
   @Column({ type: 'varchar', length: 255, nullable: true }) customer_name:
     string | null;

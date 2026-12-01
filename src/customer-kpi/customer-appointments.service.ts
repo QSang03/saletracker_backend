@@ -23,6 +23,7 @@ import {
   normAppointmentCode,
   providerTime,
   resolveAppointmentCustomer,
+  resolveAppointmentCustomerFromName,
   resolveAppointmentSale,
   validateAppointmentReport,
 } from './appointment-policy';
@@ -140,11 +141,32 @@ export class CustomerAppointmentsService implements OnModuleInit {
           continue;
         }
         const mappedSale = resolveAppointmentSale(sale.sale_code, maps, users);
-        const mappedCustomer = resolveAppointmentCustomer(
+        // API trả mã là nguồn chính; chỉ trích mã từ customer.name khi nguồn
+        // bỏ trống customer.code (lỗi tạm của nguồn). Lần sync sau nguồn sửa
+        // mã thì toàn bộ dòng được ghi đè lại theo API.
+        const providerCode = normAppointmentCode(a.customer.code);
+        let mappedCustomer = resolveAppointmentCustomer(
           a.customer.code,
           a.customer.erp_cc,
           customers,
         );
+        let customerCode = providerCode;
+        let customerCodeSource: string | null = null;
+        if (!providerCode) {
+          const fallback = resolveAppointmentCustomerFromName(
+            a.customer.name,
+            a.customer.erp_cc,
+            customers,
+          );
+          if (fallback.code) {
+            customerCode = fallback.code;
+            customerCodeSource = 'name_regex';
+            mappedCustomer = {
+              customerId: fallback.customerId,
+              status: fallback.status,
+            };
+          }
+        }
         const old = existing.get(a.appointment_id);
         let mapping =
           mappedSale.status !== 'matched'
@@ -171,7 +193,8 @@ export class CustomerAppointmentsService implements OnModuleInit {
             user_id:
               mapping === 'mapping_conflict' ? old!.user_id : mappedSale.userId,
             customer_id: mappedCustomer.customerId,
-            customer_code: normAppointmentCode(a.customer.code),
+            customer_code: customerCode,
+            customer_code_source: customerCodeSource,
             sap_code: normAppointmentCode(a.customer.erp_cc),
             customer_name: a.customer.name || null,
             appointment_code: String(a.appointment_code || ''),
@@ -353,6 +376,7 @@ export class CustomerAppointmentsService implements OnModuleInit {
       saleName: a.sale_name,
       customerId: a.customer_id,
       customerCode: a.customer_code,
+      customerCodeSource: a.customer_code_source,
       sapCode: a.sap_code,
       customerName: a.customer_name,
       status: a.status,
@@ -546,9 +570,13 @@ export class CustomerAppointmentsService implements OnModuleInit {
               )) &&
             e.status === 'completed' &&
             !!e.checkin_at &&
-            ((normAppointmentCode(e.customer_code) &&
-              normAppointmentCode(e.customer_code) ===
-                normAppointmentCode(a.customerCode)) ||
+            // Lịch hoàn thành mà không có mã lẫn khách nào: có thể là khách
+            // bất kỳ của sale — mọi phân công của sale chưa thể kết luận
+            // (trượt oan) thay vì fail.
+            ((!normAppointmentCode(e.customer_code) && !e.customer_id) ||
+              (normAppointmentCode(e.customer_code) &&
+                normAppointmentCode(e.customer_code) ===
+                  normAppointmentCode(a.customerCode)) ||
               (e.customer_id && e.customer_id === a.customerId)) &&
             (e.checkin_at || e.scheduled_at).slice(0, 10) >= from &&
             (e.checkin_at || e.scheduled_at).slice(0, 10) <= to,

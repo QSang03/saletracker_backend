@@ -239,6 +239,18 @@ export interface SaleRevenueRow {
   keyFullyPassed: { passed: number; total: number } | null;
   /** Khách NON: đếm tiêu chí đạt / tổng tiêu chí đã áp dụng (không kết luận). */
   nonCriteria: { passed: number; applicable: number; customers: number } | null;
+  /**
+   * Gặp khách (support_khach): số KHÁCH khác nhau đã gặp trong kỳ (lịch hoàn
+   * thành + check-in; nhóm MẸ+CON = 1 — gặp 10 lần cùng 1 khách vẫn tính 1)
+   * so với chỉ tiêu gặp khách. `null` khi tiêu chí gặp khách không bật.
+   */
+  visitCustomers: {
+    reached: number;
+    total: number;
+    target: number | null;
+    actualValue: number | null;
+    scoringMode: string;
+  } | null;
 }
 
 /**
@@ -1740,6 +1752,8 @@ export class CustomerKpiReportsService {
         employeeCode: string | null;
         departments: { slug: string; name: string }[];
         criteria: SaleCriterion[];
+        /** Key tiêu chí gặp khách (metric movement_report) để map cột pivot. */
+        movementKey: string | null;
         customers: {
           row: AssignmentRow;
           zaloLinked: boolean;
@@ -1952,8 +1966,7 @@ export class CustomerKpiReportsService {
               .map((c) => appointmentReasons.get(c.assignmentId))
               .find(
                 (r) =>
-                  r &&
-                  r !== 'Có lịch hẹn chưa đối chiếu được sale/khách hàng.',
+                  r && r !== 'Có lịch hẹn chưa đối chiếu được sale/khách hàng.',
               ) ??
               (saleCustomers.length > 0 &&
               saleCustomers.every((c) =>
@@ -2141,6 +2154,9 @@ export class CustomerKpiReportsService {
         employeeCode: saleInfo?.employeeCode ?? null,
         departments: saleInfo?.departments ?? [],
         criteria: saleCriteria,
+        // Key tiêu chí gặp khách để saleRevenueRow map cột "Chỉ tiêu gặp khách".
+        movementKey:
+          definitions.find((d) => d.metric === 'movement_report')?.key ?? null,
         customers: customerRows,
       });
     }
@@ -2482,6 +2498,8 @@ export class CustomerKpiReportsService {
    */
   private saleRevenueRow(entry: {
     criteria: SaleCriterion[];
+    /** Key của tiêu chí gặp khách (metric movement_report) — do caller gắn. */
+    movementKey?: string | null;
     customers: {
       row: AssignmentRow;
       tierSummary: CustomerTierSummary;
@@ -2500,6 +2518,13 @@ export class CustomerKpiReportsService {
     const nonGroups = groups.filter((group) => group.tier === 'NON');
     const detail =
       entry.criteria.find((criterion) => criterion.revenue)?.revenue ?? null;
+    // Cột "Chỉ tiêu gặp khách": numerator của support_khach chính là số khách
+    // khác nhau đã gặp (gặp nhiều lần cùng 1 khách vẫn tính 1).
+    const movement = entry.movementKey
+      ? (entry.criteria.find(
+          (criterion) => criterion.key === entry.movementKey,
+        ) ?? null)
+      : null;
     return {
       keyCustomers: detail?.keyCustomers ?? {
         reached: 0,
@@ -2534,6 +2559,21 @@ export class CustomerKpiReportsService {
         ),
         customers: nonGroups.length,
       },
+      visitCustomers: movement
+        ? {
+            reached: movement.numerator ?? 0,
+            total: movement.denominatorValue ?? 0,
+            target:
+              movement.targetValue != null
+                ? Number(movement.targetValue)
+                : null,
+            actualValue:
+              movement.actualValue != null
+                ? Number(movement.actualValue)
+                : null,
+            scoringMode: String(movement.scoringMode),
+          }
+        : null,
     };
   }
 
@@ -2698,6 +2738,30 @@ export class CustomerKpiReportsService {
               (acc, row) => acc + (row.nonCriteria?.customers ?? 0),
               0,
             ),
+          }
+        : null,
+      // Gặp khách: cấp phòng/công ty cộng theo sale (giống các cột khác).
+      // Chỉ tiêu chỉ hiện khi ít nhất một sale có đặt chỉ tiêu gặp khách.
+      visitCustomers: rows.some((row) => row.visitCustomers)
+        ? {
+            reached: rows.reduce(
+              (acc, row) => acc + (row.visitCustomers?.reached ?? 0),
+              0,
+            ),
+            total: rows.reduce(
+              (acc, row) => acc + (row.visitCustomers?.total ?? 0),
+              0,
+            ),
+            target: rows.some((row) => row.visitCustomers?.target != null)
+              ? rows.reduce(
+                  (acc, row) => acc + (row.visitCustomers?.target ?? 0),
+                  0,
+                )
+              : null,
+            actualValue: null,
+            scoringMode:
+              rows.find((row) => row.visitCustomers)?.visitCustomers
+                ?.scoringMode ?? 'binary',
           }
         : null,
     };
@@ -3523,6 +3587,7 @@ export class CustomerKpiReportsService {
     distSheet.addRow([
       'Cấp',
       'Đối tượng',
+      'Gặp khách (KH/chỉ tiêu)',
       'Key (phát sinh/tổng)',
       'Non (phát sinh/tổng)',
       'Dso Key',
@@ -3533,12 +3598,25 @@ export class CustomerKpiReportsService {
       'Kết luận',
     ]);
     distSheet.addRow([]);
-    distSheet.addRow(['SALE', 'Tất cả sale', '', '', '', '', '', '', '', '']);
+    distSheet.addRow([
+      'SALE',
+      'Tất cả sale',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ]);
     for (const [, data] of saleRows) {
       const row = this.saleRevenueRow(data);
       distSheet.addRow([
         'Sale',
         data.saleName,
+        this.visitText(row.visitCustomers),
         this.reachedText(row.keyCustomers),
         this.reachedText(row.nonCustomers),
         row.dsoKey,
@@ -3561,6 +3639,7 @@ export class CustomerKpiReportsService {
       '',
       '',
       '',
+      '',
     ]);
     const inView = saleRows.map(([saleId, data]) => ({
       saleId,
@@ -3572,6 +3651,7 @@ export class CustomerKpiReportsService {
       distSheet.addRow([
         'Nhóm',
         group.name,
+        this.visitText(group.visitCustomers),
         this.reachedText(group.keyCustomers),
         this.reachedText(group.nonCustomers),
         group.dsoKey,
@@ -3586,6 +3666,7 @@ export class CustomerKpiReportsService {
     distSheet.addRow([
       'CÔNG TY',
       'Tổng công ty',
+      this.visitText(company.visitCustomers),
       this.reachedText(company.keyCustomers),
       this.reachedText(company.nonCustomers),
       company.dsoKey,
@@ -3724,6 +3805,21 @@ export class CustomerKpiReportsService {
 
   private reachedText(value: { reached: number; total: number }): string {
     return `${value.reached}/${value.total}`;
+  }
+
+  /** Cột "Gặp khách": số khách khác nhau đã gặp / chỉ tiêu (ratio mode → %). */
+  private visitText(
+    value: {
+      reached: number;
+      target: number | null;
+      actualValue: number | null;
+      scoringMode: string;
+    } | null,
+  ): string {
+    if (!value) return '';
+    if (value.scoringMode === 'ratio')
+      return `${value.actualValue ?? 0}%/${value.target ?? '—'}%`;
+    return `${value.reached}/${value.target ?? '—'}`;
   }
 
   private ratioText(value: number | null): string {

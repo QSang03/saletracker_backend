@@ -104,6 +104,88 @@ export function resolveAppointmentCustomer(
       };
 }
 
+/**
+ * Nới lỏng mã để so khớp fallback: bỏ dấu đ/Đ, dấu thanh, dấu chấm và viết
+ * HOA (vd "GOLDENSTAR-A.Thành" → "GOLDENSTAR-ATHANH"). Vẫn là so khớp MÃ
+ * chính xác sau chuẩn hóa, không phải ghép theo tên.
+ */
+export const relaxCustomerCode = (value: unknown): string =>
+  String(value ?? '')
+    .trim()
+    .replace(/[Đđ]/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\./g, '')
+    .toUpperCase();
+
+/**
+ * Fallback tạm cho nguồn thiếu customer.code: khi đó customer.name thường là
+ * chuỗi mã KH (vd "HQS_Q08_GP_GIAPHPVIET-", "HQC_TPH_SM_GOLDENSTAR-A.Thành-").
+ * Chỉ nhận cụm dài hơn 10 ký tự, HOA, ít nhất 3 đoạn nối "_" hoặc "-" để tránh
+ * nhầm tên thường; kết quả cuối vẫn phải khớp chính xác mã trong danh mục.
+ */
+const CUSTOMER_CODE_SHAPE = /^[A-Z0-9]{2,}(?:[_-][A-Z0-9]+){2,}$/;
+
+export function deriveCustomerCodeCandidates(name: unknown): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of String(name ?? '').split(/\s+/)) {
+    // Bỏ mọi ký tự biên không phải chữ/số (kể cả dấu gạch đầu/cuối cụm).
+    const token = relaxCustomerCode(raw).replace(
+      /^[^A-Z0-9]+|[^A-Z0-9]+$/g,
+      '',
+    );
+    if (
+      token.length > 10 &&
+      CUSTOMER_CODE_SHAPE.test(token) &&
+      !seen.has(token)
+    ) {
+      seen.add(token);
+      candidates.push(token);
+    }
+  }
+  return candidates;
+}
+
+/**
+ * So khớp khách theo mã trích từ customer.name. Trả thêm `code` để sync lưu
+ * vào customer_code (nguồn được đánh dấu customer_code_source='name_regex').
+ * API trả code đầy đủ thì không bao giờ gọi hàm này — đường API luôn ưu tiên.
+ */
+export function resolveAppointmentCustomerFromName(
+  name: unknown,
+  sap: unknown,
+  customers: any[],
+) {
+  const candidates = deriveCustomerCodeCandidates(name);
+  const sapCode = normAppointmentCode(sap);
+  for (const candidate of candidates) {
+    const matches = customers.filter(
+      (c) =>
+        c.status !== 'deleted' &&
+        relaxCustomerCode(c.customer_code) === candidate &&
+        (!sapCode || normAppointmentCode(c.sap_code) === sapCode),
+    );
+    if (!matches.length) continue;
+    return matches.length === 1
+      ? {
+          customerId: Number(matches[0].id),
+          status: 'matched',
+          code: candidate,
+        }
+      : {
+          customerId: null,
+          status: 'ambiguous_customer',
+          code: candidate,
+        };
+  }
+  return {
+    customerId: null,
+    status: 'unmatched_customer',
+    code: candidates[0] ?? '',
+  };
+}
+
 /** Reject partial pages / duplicate IDs before updating ANY stored appointments. */
 export function validateAppointmentReport(
   report: any,
