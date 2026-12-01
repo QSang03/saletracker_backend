@@ -2463,11 +2463,14 @@ export class CustomerKpiReportsService {
     let hasSelf = false;
     const percent = !onlySelf && revenueView === 'percent';
 
-    // LƯƠNG THEO LEVEL — chính sách "chỉ chính sale thấy lương của mình":
-    // chỉ gắn trường `salary` vào ĐÚNG DÒNG của viewer (kể cả admin/QL xem
-    // toàn công ty thì dòng người khác cũng KHÔNG có trường này); các đường
-    // khác (export Excel, by-sale, customers/:id) không gắn để không còn đường
-    // nào lộ lương. Basis = Chỉ tiêu Quý / 3 so với bảng level hiệu lực quý.
+    // LƯƠNG THEO LEVEL — chính sách "chính sale LUÔN thấy lương của mình;
+    // người khác (admin/pm/view toàn công ty, manager-<phòng> trong phòng)
+    // thấy lương của sale trong phạm vi mình xem THEO CÔNG TẮC 'Xem doanh
+    // số' của admin": công tắc bật (mode 'full' — mặc định) → gắn `salary`
+    // cho mọi dòng trong phạm vi; công tắc tắt (mode 'percent') → lương là
+    // tiền tuyệt đối nên bị ẩn như doanh số, chỉ dòng self giữ lại. Các đường
+    // khác (export Excel, by-sale, customers/:id) không gắn lương.
+    // Basis = Chỉ tiêu Quý / 3 so với bảng level hiệu lực quý.
     const salarySet = window.quarter
       ? await this.salaryLevels.resolveSetForQuarter(
           window.quarter.from,
@@ -2480,11 +2483,21 @@ export class CustomerKpiReportsService {
       (sale as any).visibility = self ? 'self' : 'outcome';
       if (self) {
         hasSelf = true;
-        (sale as any).salary = this.selfSalary(
+        (sale as any).salary = this.saleSalaryOf(
           salarySet,
           sale.revenue.quarterTarget,
         );
-      } else if (percent) maskSaleDataPercent(sale);
+      } else {
+        if (percent) {
+          // Công tắc tắt: ẩn tiền tuyệt đối (doanh số + lương) của người khác.
+          maskSaleDataPercent(sale);
+        } else {
+          (sale as any).salary = this.saleSalaryOf(
+            salarySet,
+            sale.revenue.quarterTarget,
+          );
+        }
+      }
     }
     if (percent) {
       for (const group of groups) maskRevenueObjectPercent(group);
@@ -2510,12 +2523,13 @@ export class CustomerKpiReportsService {
   }
 
   /**
-   * Mức lương của CHÍNH viewer: doanh số tháng = Chỉ tiêu Quý / 3, tra bảng
-   * level hiệu lực trong quý lấy mức cao nhất có ngưỡng <= doanh số tháng.
-   * Không có đợt hiệu lực / chưa có chỉ tiêu → null (FE hiển thị "—").
-   * Dưới mức nhỏ nhất → `level: null`, `monthlySalary: 0` (chưa đạt mức nào).
+   * Mức lương của MỘT sale (dòng `salary` trên overview): doanh số tháng =
+   * Chỉ tiêu Quý / 3, tra bảng level hiệu lực trong quý lấy mức cao nhất có
+   * ngưỡng <= doanh số tháng. Không có đợt hiệu lực / chưa có chỉ tiêu →
+   * null (FE hiển thị "—"). Dưới mức nhỏ nhất → `level: null`,
+   * `monthlySalary: 0` (chưa đạt mức nào).
    */
-  private selfSalary(
+  private saleSalaryOf(
     set: SalaryLevelSet | null,
     quarterTarget: number | null,
   ): {
