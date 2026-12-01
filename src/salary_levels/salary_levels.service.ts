@@ -9,6 +9,11 @@ import { DataSource, Repository } from 'typeorm';
 import { readUploadedFileBuffer } from '../common/utils/upload-file-name';
 import { SalaryLevel } from './salary_level.entity';
 import { SalaryLevelSet } from './salary_level_set.entity';
+import {
+  currentFiscalQuarter,
+  fiscalQuarterRange,
+} from '../customer-kpi/nkm-fiscal';
+import { vnToday } from '../customer-kpi/vn-date';
 
 /** Một dòng level lương đã chuẩn hoá (đầu vào/đầu ra của import & edit). */
 export interface SalaryLevelInput {
@@ -240,6 +245,34 @@ export class SalaryLevelsService {
       order: { level: 'ASC' },
     });
     return set;
+  }
+
+  /**
+   * Resolve đợt hiệu lực cho FE popover "Mức lương" (bấm vào badge mức trên
+   * báo cáo để xem toàn bộ bảng level của hệ thống): nhận `fiscal_year` +
+   * `quarter` như tham số của trang báo cáo; thiếu thì dùng quý tài chính
+   * hiện tại. Không có đợt hiệu lực → null (FE hiển thị thông báo tương ứng).
+   */
+  async resolveForQuery(
+    fiscalYear?: number,
+    quarter?: number,
+  ): Promise<SalaryLevelSet | null> {
+    const hasYear = fiscalYear != null && Number.isFinite(fiscalYear);
+    const hasQuarter = quarter != null && Number.isFinite(quarter);
+    if (hasYear !== hasQuarter) {
+      throw new BadRequestException(
+        'fiscal_year và quarter phải đi cùng nhau (hoặc không truyền cái nào)',
+      );
+    }
+    const window = hasYear
+      ? fiscalQuarterRange(Number(fiscalYear), Number(quarter))
+      : currentFiscalQuarter(vnToday());
+    if (!window) {
+      throw new BadRequestException(
+        `fiscal_year/quarter không hợp lệ: ${fiscalYear}/${quarter}`,
+      );
+    }
+    return this.resolveSetForQuarter(window.from, window.to);
   }
 
   /**
