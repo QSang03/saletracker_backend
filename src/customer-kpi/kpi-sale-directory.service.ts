@@ -9,6 +9,8 @@ export interface KpiSaleInfo {
   id: number;
   fullName: string;
   employeeCode: string | null;
+  /** Đánh dấu telesale — Tiến độ gặp khách force-exempt (status 'exempt'). */
+  isTelesale: boolean;
 }
 
 /**
@@ -31,7 +33,7 @@ export class KpiSaleDirectoryService {
     if (saleIds.length === 0) return result;
     const users = await this.userRepo
       .createQueryBuilder('u')
-      .select(['u.id', 'u.fullName', 'u.employeeCode'])
+      .select(['u.id', 'u.fullName', 'u.employeeCode', 'u.isTelesale'])
       .where('u.id IN (:...ids)', { ids: saleIds })
       .andWhere('u.deletedAt IS NULL')
       .getMany();
@@ -40,6 +42,7 @@ export class KpiSaleDirectoryService {
         id: user.id,
         fullName: user.fullName ?? `User #${user.id}`,
         employeeCode: user.employeeCode ?? null,
+        isTelesale: user.isTelesale === true,
       });
     }
     return result;

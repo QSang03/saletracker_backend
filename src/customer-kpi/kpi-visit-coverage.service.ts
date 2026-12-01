@@ -448,6 +448,8 @@ export class KpiVisitCoverageService {
     visited: number,
     total: number,
     visitCount: number,
+    /** TELESALE: force `status: 'exempt'` — không kết luận pass/fail. */
+    forceExempt = false,
   ): any {
     if (!target) return null;
     const value = Number(target.value);
@@ -455,7 +457,7 @@ export class KpiVisitCoverageService {
       target.type === 'count'
         ? Math.round(value)
         : Math.ceil((total * value) / 100);
-    const exempt = target.type === 'percent' && total === 0;
+    const exempt = forceExempt || (target.type === 'percent' && total === 0);
     return {
       type: target.type,
       value,
@@ -597,6 +599,9 @@ export class KpiVisitCoverageService {
         this.saleDirectory.loadSaleInfos([saleId]),
         this.loadTargetDefinitions(saleId, monthKey, quarterKey),
       ]);
+    // TELESALE: force-exempt tiến độ gặp khách — cùng luật với tiêu chí
+    // support_khach trong báo cáo KPI (telesale không đi hỗ trợ khách).
+    const telesaleExempt = saleInfos.get(saleId)?.isTelesale === true;
 
     const visitMap = this.buildVisitMap(visits, monthFrom, monthTo);
     const enriched = this.applyVisits(assignments, visitMap, names);
@@ -775,18 +780,24 @@ export class KpiVisitCoverageService {
         to: quarter.to,
       },
       summary: total,
+      // TELESALE: tiến độ gặp khách force-exempt — sale không đi hỗ trợ khách
+      // nên không kết luận pass/fail trên trang Tiến độ gặp khách (cùng luật
+      // với tiêu chí support_khach trong báo cáo KPI).
+      isTelesale: telesaleExempt,
       targets: {
         month: this.progress(
           targets.month,
           total.visitedMonth,
           total.totalCustomers,
           total.visitCountMonth,
+          telesaleExempt,
         ),
         quarter: this.progress(
           targets.quarter,
           total.visitedQuarter,
           total.totalCustomers,
           total.visitCountQuarter,
+          telesaleExempt,
         ),
       },
       byTier: {
@@ -798,12 +809,14 @@ export class KpiVisitCoverageService {
               keyTotal.visitedMonth,
               keyTotal.totalCustomers,
               keyTotal.visitCountMonth,
+              telesaleExempt,
             ),
             quarter: this.progress(
               keyTargetQuarter,
               keyTotal.visitedQuarter,
               keyTotal.totalCustomers,
               keyTotal.visitCountQuarter,
+              telesaleExempt,
             ),
           },
         },
@@ -815,12 +828,14 @@ export class KpiVisitCoverageService {
               nonTotal.visitedMonth,
               nonTotal.totalCustomers,
               nonTotal.visitCountMonth,
+              telesaleExempt,
             ),
             quarter: this.progress(
               nonTargetQuarter,
               nonTotal.visitedQuarter,
               nonTotal.totalCustomers,
               nonTotal.visitCountQuarter,
+              telesaleExempt,
             ),
           },
         },
