@@ -51,6 +51,15 @@ export class User {
   @Column({ default: false, name: 'is_auto_reply_enabled' })
   isAutoReplyEnabled: boolean;
 
+  /**
+   * Đánh dấu TELESALE: người có flag này bị LOẠI tiêu chí KPI
+   * "Support Khách / Thăm hỏi" (support_khach / movement_report) khi chấm —
+   * telesale không đi hỗ trợ khách nên không bị trượt oan tiêu chí đó.
+   * Admin bật/tắt ở Quản lý tài khoản (`PATCH /users/:id`, `isTelesale`).
+   */
+  @Column({ default: false, name: 'is_telesale' })
+  isTelesale: boolean;
+
   @Index()
   @Column({ type: 'varchar', nullable: true, name: 'employee_code' })
   employeeCode?: string | null;

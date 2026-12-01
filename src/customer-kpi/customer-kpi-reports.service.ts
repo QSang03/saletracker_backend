@@ -871,6 +871,7 @@ export class CustomerKpiReportsService {
         fullName: string;
         zaloLinked: boolean;
         employeeCode: string | null;
+        isTelesale: boolean;
         departments: { slug: string; name: string }[];
       }
     >
@@ -881,6 +882,7 @@ export class CustomerKpiReportsService {
         fullName: string;
         zaloLinked: boolean;
         employeeCode: string | null;
+        isTelesale: boolean;
         departments: { slug: string; name: string }[];
       }
     >();
@@ -895,6 +897,7 @@ export class CustomerKpiReportsService {
         'user.fullName',
         'user.zaloLinkStatus',
         'user.employeeCode',
+        'user.isTelesale',
       ])
       .addSelect(['dept.id', 'dept.slug', 'dept.name', 'dept.server_ip'])
       .getMany();
@@ -903,6 +906,7 @@ export class CustomerKpiReportsService {
         fullName: user.fullName ?? `User #${user.id}`,
         zaloLinked: Number(user.zaloLinkStatus) === 1,
         employeeCode: user.employeeCode ?? null,
+        isTelesale: user.isTelesale === true,
         // Chỉ giữ phòng ban có server_ip — phòng không có IP (vd "Chiến
         // dịch") không phải phòng KPI, xuất hiện trong response chỉ gây thừa
         departments: (user.departments ?? [])
@@ -1595,6 +1599,7 @@ export class CustomerKpiReportsService {
         fullName: string;
         zaloLinked: boolean;
         employeeCode: string | null;
+        isTelesale: boolean;
         departments: { slug: string; name: string }[];
       }
     >,
@@ -1753,6 +1758,8 @@ export class CustomerKpiReportsService {
         saleName: string;
         zaloLinked: boolean;
         employeeCode: string | null;
+        /** Flag telesale — overview trả kèm để admin bật/tắt ngay trên bảng. */
+        isTelesale: boolean;
         departments: { slug: string; name: string }[];
         criteria: SaleCriterion[];
         /** Key tiêu chí gặp khách (metric movement_report) để map cột pivot. */
@@ -1877,6 +1884,13 @@ export class CustomerKpiReportsService {
       }
 
       for (const definition of definitions) {
+        // TELESALE: không chấm tiêu chí "Support Khách / Thăm hỏi"
+        // (metric movement_report) — telesale không đi hỗ trợ khách. Loại
+        // khỏi vòng chấm → tự động không tính vào verdict Đạt/Không đạt,
+        // summary "x/y tiêu chí" và tab Support Khách của sale đó.
+        if (saleInfo?.isTelesale && definition.metric === 'movement_report') {
+          continue;
+        }
         const perCustomer = saleCustomers.map((row) => {
           // Dùng bằng chứng NHÓM cho mọi tiêu chí (support/Zalo/gợi ý...) để
           // mọi thành viên cùng nhận một kết quả. Doanh số vẫn tách tier.
@@ -2155,6 +2169,7 @@ export class CustomerKpiReportsService {
         saleName: saleInfo?.fullName ?? `Sale #${saleId}`,
         zaloLinked: saleInfo?.zaloLinked ?? false,
         employeeCode: saleInfo?.employeeCode ?? null,
+        isTelesale: saleInfo?.isTelesale ?? false,
         departments: saleInfo?.departments ?? [],
         criteria: saleCriteria,
         // Key tiêu chí gặp khách để saleRevenueRow map cột "Chỉ tiêu gặp khách".
@@ -2441,6 +2456,9 @@ export class CustomerKpiReportsService {
         saleName: data.saleName,
         zaloLinked: data.zaloLinked,
         employeeCode: data.employeeCode,
+        // Flag telesale — FE hiển thị badge + admin bật/tắt ngay trên bảng
+        // (toggle gọi PATCH /users/:id, không qua endpoint của báo cáo).
+        isTelesale: data.isTelesale,
         departments: data.departments,
         criteria: data.criteria,
         revenue: this.saleRevenueRow(data),

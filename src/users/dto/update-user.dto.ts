@@ -49,6 +49,11 @@ export class UpdateUserDto {
   @IsBoolean()
   isBlock?: boolean;
 
+  /** Đánh dấu telesale — loại tiêu chí KPI "Support Khách / Thăm hỏi" khi chấm. */
+  @IsOptional()
+  @IsBoolean()
+  isTelesale?: boolean;
+
   @IsOptional()
   @IsString()
   employeeCode?: string | null;

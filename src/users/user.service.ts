@@ -116,6 +116,7 @@ export class UserService {
       'user.avatarZalo',
       'user.zaloGender',
       'user.isBlock',
+      'user.isTelesale',
       'user.lastOnlineAt',
       'department.id',
       'department.name',
@@ -333,6 +334,8 @@ export class UserService {
       avatarZalo: updateData.avatarZalo,
       zaloGender: updateData.zaloGender,
       isAutoReplyEnabled: updateData.isAutoReplyEnabled,
+      // Đánh dấu telesale — loại tiêu chí KPI "Support Khách / Thăm hỏi" khi chấm.
+      isTelesale: updateData.isTelesale,
     };
 
     // Xử lý refresh token
