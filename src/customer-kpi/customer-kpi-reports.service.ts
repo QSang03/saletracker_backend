@@ -49,6 +49,8 @@ import {
   maskSuggestions,
 } from './kpi-mask.helper';
 import { KpiRevenueViewService } from './kpi-revenue-view.service';
+import { SalaryLevelsService } from '../salary_levels/salary_levels.service';
+import { SalaryLevelSet } from '../salary_levels/salary_level_set.entity';
 import { diffDateStr, shiftDateStr, vnToday } from './vn-date';
 import {
   ActivityDayRow,
@@ -318,6 +320,7 @@ export class CustomerKpiReportsService {
     private readonly slaService: KpiSlaService,
     private readonly interactionService: KpiCustomerInteractionService,
     private readonly revenueView: KpiRevenueViewService,
+    private readonly salaryLevels: SalaryLevelsService,
   ) {}
 
   /**
@@ -2459,11 +2462,29 @@ export class CustomerKpiReportsService {
       inView.every((sale) => this.kpiScope.isSelf(user, sale.saleId));
     let hasSelf = false;
     const percent = !onlySelf && revenueView === 'percent';
+
+    // LƯƠNG THEO LEVEL — chính sách "chỉ chính sale thấy lương của mình":
+    // chỉ gắn trường `salary` vào ĐÚNG DÒNG của viewer (kể cả admin/QL xem
+    // toàn công ty thì dòng người khác cũng KHÔNG có trường này); các đường
+    // khác (export Excel, by-sale, customers/:id) không gắn để không còn đường
+    // nào lộ lương. Basis = Chỉ tiêu Quý / 3 so với bảng level hiệu lực quý.
+    const salarySet = window.quarter
+      ? await this.salaryLevels.resolveSetForQuarter(
+          window.quarter.from,
+          window.quarter.to,
+        )
+      : null;
+
     for (const sale of sales) {
       const self = this.kpiScope.isSelf(user, sale.saleId);
       (sale as any).visibility = self ? 'self' : 'outcome';
-      if (self) hasSelf = true;
-      else if (percent) maskSaleDataPercent(sale);
+      if (self) {
+        hasSelf = true;
+        (sale as any).salary = this.selfSalary(
+          salarySet,
+          sale.revenue.quarterTarget,
+        );
+      } else if (percent) maskSaleDataPercent(sale);
     }
     if (percent) {
       for (const group of groups) maskRevenueObjectPercent(group);
@@ -2485,6 +2506,30 @@ export class CustomerKpiReportsService {
       sales,
       groups,
       company,
+    };
+  }
+
+  /**
+   * Mức lương của CHÍNH viewer: doanh số tháng = Chỉ tiêu Quý / 3, tra bảng
+   * level hiệu lực trong quý lấy mức cao nhất có ngưỡng <= doanh số tháng.
+   * Không có đợt hiệu lực / chưa có chỉ tiêu → null (FE hiển thị "—").
+   * Dưới mức nhỏ nhất → `level: null`, `monthlySalary: 0` (chưa đạt mức nào).
+   */
+  private selfSalary(
+    set: SalaryLevelSet | null,
+    quarterTarget: number | null,
+  ): {
+    level: number | null;
+    monthlyRevenue: number | null;
+    monthlySalary: number | null;
+  } | null {
+    if (!set || quarterTarget == null) return null;
+    const monthlyRevenue = Number(quarterTarget) / 3;
+    const picked = this.salaryLevels.pickLevel(set.levels, monthlyRevenue);
+    return {
+      level: picked ? picked.level : null,
+      monthlyRevenue,
+      monthlySalary: picked ? Number(picked.monthly_salary) : 0,
     };
   }
 

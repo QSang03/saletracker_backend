@@ -48,6 +48,7 @@ import { SendHistoryModule } from './send_history/send_history.module';
 import { CustomerKpiModule } from './customer-kpi/customer-kpi.module';
 import { ActivityLogModule } from './activity-logs/activity-log.module';
 import { SaleQuoteModule } from './sale-quotes/sale-quote.module';
+import { SalaryLevelsModule } from './salary_levels/salary_levels.module';
 
 @Module({
   imports: [
@@ -74,6 +75,7 @@ import { SaleQuoteModule } from './sale-quotes/sale-quote.module';
     BrandModule,
     CronjobModule,
     DebtConfigsModule,
+    SalaryLevelsModule,
     DebtModule,
     DebtLogsModule,
     DebtHistoriesModule,

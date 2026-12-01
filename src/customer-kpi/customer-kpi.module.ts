@@ -76,6 +76,7 @@ import { KpiSlaService } from './kpi-sla.service';
 import { KpiAppealService } from './kpi-appeal.service';
 import { KpiCustomerInteractionService } from './kpi-customer-interaction.service';
 import { KpiVisitCoverageService } from './kpi-visit-coverage.service';
+import { SalaryLevelsModule } from '../salary_levels/salary_levels.module';
 
 /**
  * Module khách hàng & KPI (thiết kế: BAO-CAO-KPI-KHACH-HANG.md).
@@ -89,6 +90,9 @@ import { KpiVisitCoverageService } from './kpi-visit-coverage.service';
  */
 @Module({
   imports: [
+    // Cơ chế lương theo level — chỉ để CHẤM mức lương của chính viewer trong
+    // overview (xem CustomerKpiReportsService.overview).
+    SalaryLevelsModule,
     TypeOrmModule.forFeature([
       Customer,
       CustomerAssignment,
