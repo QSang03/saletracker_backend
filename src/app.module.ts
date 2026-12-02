@@ -49,6 +49,7 @@ import { CustomerKpiModule } from './customer-kpi/customer-kpi.module';
 import { ActivityLogModule } from './activity-logs/activity-log.module';
 import { SaleQuoteModule } from './sale-quotes/sale-quote.module';
 import { SalaryLevelsModule } from './salary_levels/salary_levels.module';
+import { KpiPayrollModule } from './kpi-payroll/kpi-payroll.module';
 
 @Module({
   imports: [
@@ -106,6 +107,7 @@ import { SalaryLevelsModule } from './salary_levels/salary_levels.module';
     CustomerKpiModule,
     ActivityLogModule,
     SaleQuoteModule,
+    KpiPayrollModule,
   ],
 })
 export class AppModule {}

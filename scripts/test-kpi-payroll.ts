@@ -1,0 +1,302 @@
+import * as assert from 'node:assert/strict';
+import * as ExcelJS from 'exceljs';
+import {
+  DATA_START_ROW,
+  DEFAULT_KPI_COLUMNS,
+  DEFAULT_KPI_PARAMS,
+  DEFAULT_SALARY_LEVELS_FALLBACK,
+  DEFAULT_SAMPLE_SIMULATION_ROWS,
+} from '../src/kpi-payroll/kpi-payroll.defaults';
+import {
+  evaluatePayrollSheet,
+  maskSheetResponseForAdmin,
+  validateTemplateConfig,
+} from '../src/kpi-payroll/kpi-payroll-formula.engine';
+import { KpiPayrollExportService } from '../src/kpi-payroll/kpi-payroll-export.service';
+import {
+  KpiPayrollSheetResponse,
+  normalizeColumnsWithLetters,
+} from '../src/kpi-payroll/kpi-payroll.types';
+
+function closeTo(actual: unknown, expected: number, msg: string) {
+  assert.equal(typeof actual, 'number', `${msg}: expected number, got ${typeof actual} (${actual})`);
+  assert.ok(
+    Math.abs((actual as number) - expected) < 0.01,
+    `${msg}: expected ${expected}, got ${actual}`,
+  );
+}
+
+async function runTests() {
+  console.log('1. Testing full 49-column parity with KPI_2027_Thang 12.1.xlsx + confirmed rules...');
+
+  // Verify default params include the confirmed rules
+  const cashRateParam = DEFAULT_KPI_PARAMS.find((p) => p.key === 'P_TIEN_MAT_RATE');
+  assert.equal(cashRateParam?.value, 0.0004, 'P_TIEN_MAT_RATE must default to 0.0004 (0.04%)');
+
+  const res = evaluatePayrollSheet({
+    columns: DEFAULT_KPI_COLUMNS,
+    params: DEFAULT_KPI_PARAMS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: DEFAULT_SAMPLE_SIMULATION_ROWS,
+  });
+
+  assert.equal(res.formulaErrors.length, 0, `Unexpected formula errors: ${JSON.stringify(res.formulaErrors)}`);
+  assert.equal(res.rows.length, 5);
+
+  // Row 5 (DEMO01): Level 7 (Target 2.7B, Salary 9M), 3y seniority (600k), Đại học (500k), allowance 500k,
+  // actual_ds_month 2.8B (>100%, capped at 100% -> 9M),
+  // Key: 8/10 = 80% (>=60%) -> DS 1.5B * 0.04% = 600k + 8 * 40k = 320k -> Total Key = 920k
+  // Non-Key: 22 >= 20 -> DS 1.3B * 0.02% = 260k + 22 * 20k = 440k -> Total Non-Key = 700k
+  // Visit: 21 >= 20 -> 1M; SLA: 1 -> 400k; Sell-out: 300k
+  // Monthly Total = 600k + 500k + 500k + 9,000k + 920k + 700k + 1,000k + 400k + 300k = 13,920,000
+  // Quarter (AJ=1): excess = 8.55B - 8.1B = 450M -> INT(450M/200M)*300k = 600,000
+  // Cash: 1B * 0.04% (0.0004) = 400,000
+  // Unique Key = 10/10 = 100% -> clawback = 0
+  // Total payout = 13,920,000 + 600,000 + 400,000 - 0 = 14,920,000
+  const r5 = res.rows[0];
+  assert.equal(r5.rowNumber, DATA_START_ROW);
+  closeTo(r5.computedValues.target_ds_month, 2700000000, 'DEMO01 target_ds_month');
+  closeTo(r5.computedValues.level_salary, 9000000, 'DEMO01 level_salary');
+  closeTo(r5.computedValues.seniority_bonus, 600000, 'DEMO01 seniority_bonus');
+  closeTo(r5.computedValues.education_bonus, 500000, 'DEMO01 education_bonus');
+  closeTo(r5.computedValues.actual_ds_salary, 9000000, 'DEMO01 actual_ds_salary capped at 100%');
+  closeTo(r5.computedValues.key_ds_bonus, 600000, 'DEMO01 key_ds_bonus');
+  closeTo(r5.computedValues.key_count_bonus, 320000, 'DEMO01 key_count_bonus');
+  closeTo(r5.computedValues.key_total_bonus, 920000, 'DEMO01 key_total_bonus');
+  closeTo(r5.computedValues.non_key_ds_bonus, 260000, 'DEMO01 non_key_ds_bonus');
+  closeTo(r5.computedValues.non_key_count_bonus, 440000, 'DEMO01 non_key_count_bonus');
+  closeTo(r5.computedValues.visit_bonus, 1000000, 'DEMO01 visit_bonus');
+  closeTo(r5.computedValues.sla_bonus, 400000, 'DEMO01 sla_bonus');
+  closeTo(r5.computedValues.monthly_total_income, 13920000, 'DEMO01 monthly_total_income');
+  closeTo(r5.computedValues.excess_quarter_bonus, 600000, 'DEMO01 excess_quarter_bonus');
+  closeTo(r5.computedValues.cash_quarter_bonus, 400000, 'DEMO01 cash_quarter_bonus (0.04%)');
+  closeTo(r5.computedValues.key_clawback, 0, 'DEMO01 key_clawback');
+  closeTo(r5.computedValues.period_total_payout, 14920000, 'DEMO01 period_total_payout');
+  assert.equal(r5.computedValues.warning_status, 'Đạt');
+
+  // Row 6 (DEMO02): 80% DS -> 9M * 0.8 = 7.2M; Visit = 19 (<20) -> 0đ; Non-Key = 18 (<20) -> 0đ
+  const r6 = res.rows[1];
+  closeTo(r6.computedValues.actual_ds_salary, 7200000, 'DEMO02 80% DS salary');
+  closeTo(r6.computedValues.visit_bonus, 0, 'DEMO02 <20 visits = 0');
+  closeTo(r6.computedValues.non_key_ds_bonus, 0, 'DEMO02 <20 non-key = 0');
+  closeTo(r6.computedValues.non_key_count_bonus, 0, 'DEMO02 <20 non-key count = 0');
+
+  // Row 7 (DEMO03): 60% DS (<70%) -> 9M * 0.6 - 1M = 4.4M; prev_under_70_months=1 -> Cảnh báo lần 2
+  const r7 = res.rows[2];
+  closeTo(r7.computedValues.actual_ds_salary, 4400000, 'DEMO03 60% DS with 1M penalty');
+  assert.equal(r7.computedValues.warning_status, 'Cảnh báo lần 2');
+
+  // Row 8 (DEMO04): Level 10 (Salary 12.1M, non-linear jump check!), AJ=1, Key 9/10 (<100%)
+  // Key month bonus = 2B * 0.04% + 7 * 40k = 800k + 280k = 1,080,000
+  // prev_2m_key_bonus = 2,200,000 -> clawback = 2,200,000 + 1,080,000 = 3,280,000 (all 3 months!)
+  // Cash = 2B * 0.04% = 800,000
+  const r8 = res.rows[3];
+  closeTo(r8.computedValues.level_salary, 12100000, 'DEMO04 Level 10 non-linear salary');
+  closeTo(r8.computedValues.key_total_bonus, 1080000, 'DEMO04 key_total_bonus');
+  closeTo(r8.computedValues.key_clawback, 3280000, 'DEMO04 3-month key clawback (AS + U)');
+  closeTo(r8.computedValues.cash_quarter_bonus, 800000, 'DEMO04 cash_quarter_bonus (0.04%)');
+
+  // Row 9 (DEMO05): Level 1 (900M, 3M), DS 200M -> 3M * (2/9) - 1M = -333k -> floor 0; prev_under_70=2 -> Đánh giá 3 tháng
+  const r9 = res.rows[4];
+  closeTo(r9.computedValues.actual_ds_salary, 0, 'DEMO05 DS floor at 0');
+  assert.equal(r9.computedValues.warning_status, 'Đánh giá 3 tháng');
+
+  // Blank Level check (should return null cleanly, no #N/A or errors)
+  const blankLevelRes = evaluatePayrollSheet({
+    columns: DEFAULT_KPI_COLUMNS,
+    params: DEFAULT_KPI_PARAMS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: [
+      {
+        rowIndex: 0,
+        saleId: 999,
+        values: { employee_code: 'BLANK', full_name: 'No Level Yet', level: null },
+      },
+    ],
+  });
+  assert.equal(blankLevelRes.formulaErrors.length, 0, 'Blank level must produce zero errors');
+  assert.equal(blankLevelRes.rows[0].computedValues.level_salary, null);
+  assert.equal(blankLevelRes.rows[0].computedValues.warning_status, null);
+
+  console.log('2. Testing dynamic parameter updates...');
+  const customParams = DEFAULT_KPI_PARAMS.map((p) => {
+    if (p.key === 'P_VIENG_THAM_THUONG') return { ...p, value: 1500000 };
+    if (p.key === 'P_TIEN_MAT_RATE') return { ...p, value: 0.001 }; // 0.1%
+    return p;
+  });
+  const resCustomParam = evaluatePayrollSheet({
+    columns: DEFAULT_KPI_COLUMNS,
+    params: customParams,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: [DEFAULT_SAMPLE_SIMULATION_ROWS[0]],
+  });
+  closeTo(resCustomParam.rows[0].computedValues.visit_bonus, 1500000, 'Updated visit bonus param');
+  closeTo(resCustomParam.rows[0].computedValues.cash_quarter_bonus, 1000000, 'Updated cash rate param');
+
+  console.log('3. Testing per-cell formula override + appliedFormulas tracking...');
+  const overrideRow = {
+    ...DEFAULT_SAMPLE_SIMULATION_ROWS[0],
+    cellFormulaOverrides: {
+      visit_bonus: '=IF(D5="","",500000)',
+    },
+  };
+  const resOverride = evaluatePayrollSheet({
+    columns: DEFAULT_KPI_COLUMNS,
+    params: DEFAULT_KPI_PARAMS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: [overrideRow, DEFAULT_SAMPLE_SIMULATION_ROWS[1]],
+  });
+  closeTo(resOverride.rows[0].computedValues.visit_bonus, 500000, 'Overridden cell uses custom formula');
+  assert.equal(resOverride.rows[0].appliedFormulas.visit_bonus.isOverride, true);
+  assert.equal(resOverride.rows[0].appliedFormulas.visit_bonus.formula, '=IF(D5="","",500000)');
+  assert.equal(resOverride.rows[1].appliedFormulas.visit_bonus.isOverride, false);
+
+  console.log('4. Testing adding custom column AX + formula error validation...');
+  const customCols = normalizeColumnsWithLetters([
+    ...DEFAULT_KPI_COLUMNS,
+    {
+      key: 'custom_bonus_ax',
+      colLetter: 'AX',
+      label: 'Thưởng thêm',
+      group: 'Tùy biến',
+      sourceType: 'formula',
+      formulaTemplate: '=IF(D{R}="","",100000)',
+      format: 'currency',
+      isSalaryOutput: true,
+      summable: true,
+      visible: true,
+    },
+  ]);
+  const validationOk = validateTemplateConfig(customCols, DEFAULT_KPI_PARAMS, DEFAULT_SALARY_LEVELS_FALLBACK);
+  assert.equal(validationOk.valid, true, 'Custom column AX should validate cleanly');
+
+  const brokenCols = DEFAULT_KPI_COLUMNS.map((c) =>
+    c.key === 'visit_bonus' ? { ...c, formulaTemplate: '=UNKNOWN_PARAM_XYZ * 2' } : c,
+  );
+  const validationErr = validateTemplateConfig(brokenCols, DEFAULT_KPI_PARAMS, DEFAULT_SALARY_LEVELS_FALLBACK);
+  assert.equal(validationErr.valid, false, 'Unknown named param must fail validation');
+  assert.ok(validationErr.errors.length > 0);
+
+  console.log('5. Testing STRICT Admin Salary Privacy masking...');
+  const fakeAdminSheet: KpiPayrollSheetResponse = {
+    id: 1,
+    periodMonth: '2026-12',
+    fiscalYear: 2026,
+    quarter: 3,
+    quarterLabel: 'Q3/2026',
+    isQuarterSettlement: true,
+    status: 'DRAFT',
+    templateId: 1,
+    templateName: 'Default',
+    salaryLevelSetId: null,
+    salaryLevelSetName: 'Default',
+    params: DEFAULT_KPI_PARAMS,
+    columns: DEFAULT_KPI_COLUMNS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: [
+      {
+        saleId: 101,
+        rowNumber: 5,
+        employeeCode: 'NKDS01',
+        fullName: 'Sales A',
+        teamName: 'PC',
+        autoLevel: 7,
+        levelIsOverridden: false,
+        levelOverrideNote: null,
+        syncedInputs: {
+          ...DEFAULT_SAMPLE_SIMULATION_ROWS[0].values,
+        },
+        manualInputs: { allowance: 500000, sell_out_bonus: 300000, cash_ds_quarter: 1000000000 },
+        cellFormulaOverrides: {},
+        computedValues: res.rows[0].computedValues,
+        appliedFormulas: res.rows[0].appliedFormulas,
+        formulaErrors: {},
+        syncedAt: new Date().toISOString(),
+      },
+    ],
+    totals: res.totals,
+    formulaErrors: [],
+    maskedColumnKeys: [],
+    privacyMode: 'self_unmasked',
+    lastSyncedAt: new Date().toISOString(),
+    finalizedAt: null,
+    finalizedBy: null,
+  };
+
+  const masked = maskSheetResponseForAdmin(fakeAdminSheet);
+  assert.equal(masked.privacyMode, 'admin_masked');
+  const salaryCols = DEFAULT_KPI_COLUMNS.filter((c) => c.isSalaryOutput).map((c) => c.key);
+  assert.equal(salaryCols.length, 17, 'Expected 17 salary output columns masked');
+  for (const key of salaryCols) {
+    assert.equal(masked.rows[0].computedValues[key], null, `computedValues.${key} MUST be null for Admin`);
+    assert.equal(masked.rows[0].syncedInputs[key] ?? null, null, `syncedInputs.${key} MUST be null for Admin`);
+    if (key in masked.totals) {
+      assert.equal(masked.totals[key], null, `totals.${key} MUST be null for Admin`);
+    }
+  }
+  // Non-salary inputs & formulas must remain accessible to Admin
+  assert.equal(masked.rows[0].computedValues.level, 7);
+  closeTo(masked.rows[0].computedValues.target_ds_month, 2700000000, 'Admin still sees target_ds_month');
+  closeTo(masked.rows[0].computedValues.ds_pct, 2800000000 / 2700000000, 'Admin still sees ds_pct');
+  assert.equal(masked.rows[0].computedValues.warning_status, 'Đạt');
+  assert.ok(masked.rows[0].appliedFormulas.period_total_payout.formula, 'Admin still sees formula string');
+
+  console.log('6. Testing Excel export (Admin masked vs Sale self)...');
+  const exporter = new KpiPayrollExportService();
+  const adminExport = await exporter.exportAdminMaskedSheet(masked);
+  assert.ok(adminExport.buffer.length > 5000, 'Admin Excel export buffer generated');
+
+  // Verify Admin export never writes live formulas or numeric values into isSalaryOutput cells
+  const adminWb = new ExcelJS.Workbook();
+  await adminWb.xlsx.load(adminExport.buffer as any);
+  const adminWs = adminWb.getWorksheet('Mô phỏng toàn bộ')!;
+  DEFAULT_KPI_COLUMNS.forEach((col, idx) => {
+    if (col.isSalaryOutput) {
+      const v = adminWs.getRow(DATA_START_ROW).getCell(idx + 1).value;
+      assert.equal(typeof v, 'string', `Admin export ${col.key} must be plain text (never live formula/number)`);
+    }
+  });
+
+  // Verify Sale self export remaps row references (e.g. row 14 -> row 5)
+  const shiftedRow = {
+    ...fakeAdminSheet.rows[0],
+    rowNumber: 14,
+    appliedFormulas: {
+      ...fakeAdminSheet.rows[0].appliedFormulas,
+      seniority_bonus: {
+        formula: '=IF(D14="","",G14*P_THAM_NIEN_NAM)',
+        isOverride: false,
+        colLetter: 'H',
+      },
+    },
+  };
+  const selfExport = await exporter.exportMyPayroll({
+    hasRow: true,
+    periodMonth: '2026-12',
+    fiscalYear: 2026,
+    quarter: 3,
+    quarterLabel: 'Q3/2026',
+    isQuarterSettlement: true,
+    status: 'DRAFT',
+    templateName: 'Default',
+    salaryLevelSetName: 'Default',
+    params: DEFAULT_KPI_PARAMS,
+    columns: DEFAULT_KPI_COLUMNS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    row: shiftedRow,
+    privacyMode: 'self_unmasked',
+  });
+  assert.ok(selfExport.buffer.length > 5000, 'Self Excel export buffer generated');
+  const selfWb = new ExcelJS.Workbook();
+  await selfWb.xlsx.load(selfExport.buffer as any);
+  const selfWs = selfWb.getWorksheet('Bảng lương KPI cá nhân')!;
+  const h5Val = selfWs.getRow(DATA_START_ROW).getCell(8).value as { formula?: string };
+  assert.equal(h5Val?.formula, 'IF(D5="","",G5*P_THAM_NIEN_NAM)', 'Self export must remap row 14 -> row 5');
+
+  console.log('ALL KPI PAYROLL BACKEND TESTS PASSED!');
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
