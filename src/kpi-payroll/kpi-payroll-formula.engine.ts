@@ -24,6 +24,13 @@ export interface EvaluatePayrollSheetInput {
   rows: PayrollRowInput[];
 }
 
+const VISIT_COLUMN_KEYS = new Set([
+  'target_visits',
+  'visited_customers',
+  'visit_pct',
+  'visit_bonus',
+]);
+
 export function normalizeFormulaString(raw: string): string {
   const trimmed = raw.trim();
   return trimmed.startsWith('=') ? trimmed : `=${trimmed}`;
@@ -130,6 +137,26 @@ export function evaluatePayrollSheet(
         applied[col.key] = {
           formula,
           isOverride: true,
+          colLetter: col.colLetter,
+        };
+      } else if (rowInput.isTelesale && VISIT_COLUMN_KEYS.has(col.key)) {
+        const formula = '="Bỏ qua"';
+        cellValues.push(formula);
+        applied[col.key] = {
+          formula,
+          isOverride: false,
+          colLetter: col.colLetter,
+        };
+      } else if (
+        col.key === 'target_visits' &&
+        rowInput.saleVisitTarget !== undefined &&
+        rowInput.saleVisitTarget !== null &&
+        Number.isFinite(Number(rowInput.saleVisitTarget))
+      ) {
+        cellValues.push(Number(rowInput.saleVisitTarget));
+        applied[col.key] = {
+          formula: null,
+          isOverride: false,
           colLetter: col.colLetter,
         };
       } else if (col.sourceType === 'formula' && col.formulaTemplate) {

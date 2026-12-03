@@ -8,6 +8,8 @@ import { SaleRevenueTarget } from '../customer-kpi/sale-revenue-target.entity';
 import { CustomerAppointment } from '../customer-kpi/customer-appointment.entity';
 import { KpiSlaViolation } from '../customer-kpi/kpi-sla-violation.entity';
 import { KpiMonthlyResult } from '../customer-kpi/kpi-monthly-result.entity';
+import { KpiDefinition } from '../customer-kpi/kpi-definition.entity';
+import { KpiVisitTarget } from '../customer-kpi/kpi-visit-target.entity';
 import { NkmSaleMap } from '../customer-kpi/nkm-sale-map.entity';
 import { SalaryLevelsModule } from '../salary_levels/salary_levels.module';
 import { KpiFormulaTemplate } from './entities/kpi-formula-template.entity';
@@ -40,6 +42,8 @@ import { KpiPayrollSelfController } from './kpi-payroll-self.controller';
       CustomerAppointment,
       KpiSlaViolation,
       KpiMonthlyResult,
+      KpiDefinition,
+      KpiVisitTarget,
     ]),
   ],
   controllers: [KpiPayrollAdminController, KpiPayrollSelfController],

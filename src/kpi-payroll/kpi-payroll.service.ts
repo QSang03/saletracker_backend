@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { OnEvent } from '@nestjs/event-emitter';
 import { In, Repository } from 'typeorm';
 import { SalaryLevelsService } from '../salary_levels/salary_levels.service';
 import { SalaryLevelSet } from '../salary_levels/salary_level_set.entity';
@@ -16,11 +17,16 @@ import {
 import { vnToday } from '../customer-kpi/vn-date';
 import { KpiUser } from '../customer-kpi/kpi-scope.service';
 import {
+  KpiDefinition,
+  ScoringMode,
+} from '../customer-kpi/kpi-definition.entity';
+import {
   DATA_START_ROW,
   DEFAULT_KPI_COLUMNS,
   DEFAULT_KPI_PARAMS,
   DEFAULT_SALARY_LEVELS_FALLBACK,
   DEFAULT_SAMPLE_SIMULATION_ROWS,
+  VISIT_PARAM_SYNC_NOTE,
 } from './kpi-payroll.defaults';
 import {
   KpiMyPayrollResponse,
@@ -87,11 +93,90 @@ export class KpiPayrollService {
     private readonly rowRepo: Repository<KpiPayrollRow>,
     @InjectRepository(KpiSimulationScenario)
     private readonly simulationRepo: Repository<KpiSimulationScenario>,
+    @InjectRepository(KpiDefinition)
+    private readonly kpiDefinitionRepo: Repository<KpiDefinition>,
     private readonly salaryLevelsService: SalaryLevelsService,
     private readonly syncService: KpiPayrollSyncService,
   ) {}
 
   // ---------------------------------------------------------------- helpers
+
+  private enrichParamsWithSyncNotes(
+    params: KpiPayrollParam[] | undefined | null,
+  ): KpiPayrollParam[] {
+    return (params ?? []).map((p) =>
+      p.key === 'P_VIENG_THAM_TARGET'
+        ? { ...p, description: VISIT_PARAM_SYNC_NOTE }
+        : p,
+    );
+  }
+
+  private applyVisitParamTarget(
+    params: KpiPayrollParam[] | undefined | null,
+    targetValue: number,
+  ): { nextParams: KpiPayrollParam[]; changed: boolean } {
+    let changed = false;
+    const nextParams = (params ?? []).map((p) => {
+      if (p.key !== 'P_VIENG_THAM_TARGET') return p;
+      if (
+        Number(p.value) !== targetValue ||
+        p.description !== VISIT_PARAM_SYNC_NOTE
+      ) {
+        changed = true;
+      }
+      return {
+        ...p,
+        value: targetValue,
+        description: VISIT_PARAM_SYNC_NOTE,
+      };
+    });
+    return { nextParams, changed };
+  }
+
+  private async syncSupportKhachDefinitionFromParams(
+    params: KpiPayrollParam[] | undefined | null,
+  ): Promise<void> {
+    const visitParam = (params ?? []).find(
+      (p) => p.key === 'P_VIENG_THAM_TARGET',
+    );
+    if (!visitParam) return;
+
+    const targetVal = Number(visitParam.value);
+    if (!Number.isFinite(targetVal) || targetVal < 1) return;
+
+    const def = await this.kpiDefinitionRepo.findOne({
+      where: {
+        team_group: 'kinh-doanh',
+        key: 'support_khach',
+      },
+    });
+    if (
+      def &&
+      def.scoring_mode === ScoringMode.BINARY &&
+      Number(def.target_value) !== targetVal
+    ) {
+      def.target_value = targetVal;
+      await this.kpiDefinitionRepo.save(def);
+    }
+
+    const defaultTemplates = await this.templateRepo.find({
+      where: { is_default: true },
+    });
+    const templatesToUpdate: KpiFormulaTemplate[] = [];
+    for (const tpl of defaultTemplates) {
+      const { nextParams, changed } = this.applyVisitParamTarget(
+        tpl.params_json,
+        targetVal,
+      );
+      if (changed) {
+        tpl.params_json = nextParams;
+        templatesToUpdate.push(tpl);
+      }
+    }
+    if (templatesToUpdate.length > 0) {
+      await this.templateRepo.save(templatesToUpdate);
+    }
+  }
 
   private normalizePeriod(period?: string): string {
     const val = (period ?? vnToday().slice(0, 7)).trim();
@@ -170,6 +255,14 @@ export class KpiPayrollService {
       return (await this.templateRepo.find({ order: { id: 'ASC' }, take: 1 }))[0];
     }
 
+    const globalVisitTarget =
+      await this.syncService.loadGlobalSupportKhachTarget();
+    const initialParams =
+      globalVisitTarget !== null
+        ? this.applyVisitParamTarget(DEFAULT_KPI_PARAMS, globalVisitTarget)
+            .nextParams
+        : this.enrichParamsWithSyncNotes(DEFAULT_KPI_PARAMS);
+
     const created = this.templateRepo.create({
       name: 'Chính sách KPI 2027 (Chuẩn 49 cột)',
       description:
@@ -177,7 +270,7 @@ export class KpiPayrollService {
       effective_from: '2026-01-01',
       effective_to: '2027-12-31',
       salary_level_set_id: null,
-      params_json: DEFAULT_KPI_PARAMS,
+      params_json: initialParams,
       columns_json: DEFAULT_KPI_COLUMNS,
       is_default: true,
     });
@@ -238,14 +331,29 @@ export class KpiPayrollService {
     salaryLevels: SalaryLevelEntry[],
   ): Promise<KpiPayrollSheetResponse> {
     const columns = normalizeColumnsWithLetters(snapshot.columns);
-    const params = snapshot.params;
+    const params = this.enrichParamsWithSyncNotes(snapshot.params);
 
-    const evalInputs: PayrollRowInput[] = rows.map((r, idx) => ({
-      rowIndex: idx,
-      saleId: r.sale_id,
-      values: this.mergeRowInputs(r, sheet.is_quarter_settlement),
-      cellFormulaOverrides: r.cell_formula_overrides_json ?? {},
-    }));
+    const evalInputs: PayrollRowInput[] = rows.map((r, idx) => {
+      const synced = r.synced_inputs_json ?? {};
+      const isTelesale =
+        synced.__is_telesale === 1 || synced.__is_telesale === '1';
+      const rawSaleTarget = synced.__sale_visit_target;
+      const saleVisitTarget =
+        rawSaleTarget !== undefined &&
+        rawSaleTarget !== null &&
+        rawSaleTarget !== '' &&
+        Number.isFinite(Number(rawSaleTarget))
+          ? Number(rawSaleTarget)
+          : null;
+      return {
+        rowIndex: idx,
+        saleId: r.sale_id,
+        values: this.mergeRowInputs(r, sheet.is_quarter_settlement),
+        cellFormulaOverrides: r.cell_formula_overrides_json ?? {},
+        isTelesale,
+        saleVisitTarget,
+      };
+    });
 
     const evalResult = evaluatePayrollSheet({
       columns,
@@ -340,6 +448,9 @@ export class KpiPayrollService {
     if (sheet.template_snapshot_json) {
       return {
         ...sheet.template_snapshot_json,
+        params: this.enrichParamsWithSyncNotes(
+          sheet.template_snapshot_json.params,
+        ),
         columns: normalizeColumnsWithLetters(
           sheet.template_snapshot_json.columns,
         ),
@@ -358,7 +469,7 @@ export class KpiPayrollService {
       templateName: resolvedTpl.name,
       salaryLevelSetId: levelsInfo.setId,
       salaryLevelSetName: levelsInfo.setName,
-      params: resolvedTpl.params_json,
+      params: this.enrichParamsWithSyncNotes(resolvedTpl.params_json),
       columns: normalizeColumnsWithLetters(resolvedTpl.columns_json),
     };
     sheet.template_id = resolvedTpl.id;
@@ -395,7 +506,7 @@ export class KpiPayrollService {
         templateName: tpl.name,
         salaryLevelSetId: levelsInfo.setId,
         salaryLevelSetName: levelsInfo.setName,
-        params: tpl.params_json,
+        params: this.enrichParamsWithSyncNotes(tpl.params_json),
         columns: normalizeColumnsWithLetters(tpl.columns_json),
       },
       salary_levels_snapshot_json: levelsInfo.levels,
@@ -408,7 +519,7 @@ export class KpiPayrollService {
   getDefaults() {
     return {
       dataStartRow: DATA_START_ROW,
-      params: DEFAULT_KPI_PARAMS,
+      params: this.enrichParamsWithSyncNotes(DEFAULT_KPI_PARAMS),
       columns: DEFAULT_KPI_COLUMNS,
       salaryLevelsFallback: DEFAULT_SALARY_LEVELS_FALLBACK,
       sampleSimulationRows: DEFAULT_SAMPLE_SIMULATION_ROWS,
@@ -417,14 +528,19 @@ export class KpiPayrollService {
 
   async listTemplates(): Promise<KpiFormulaTemplate[]> {
     await this.ensureDefaultTemplate();
-    return this.templateRepo.find({
+    const list = await this.templateRepo.find({
       order: { is_default: 'DESC', effective_from: 'DESC', id: 'DESC' },
     });
+    return list.map((tpl) => ({
+      ...tpl,
+      params_json: this.enrichParamsWithSyncNotes(tpl.params_json),
+    }));
   }
 
   async getTemplate(id: number): Promise<KpiFormulaTemplate> {
     const tpl = await this.templateRepo.findOne({ where: { id } });
     if (!tpl) throw new NotFoundException('Không tìm thấy bộ công thức KPI');
+    tpl.params_json = this.enrichParamsWithSyncNotes(tpl.params_json);
     return tpl;
   }
 
@@ -470,19 +586,24 @@ export class KpiPayrollService {
       await this.templateRepo.update({}, { is_default: false });
     }
 
+    const enrichedParams = this.enrichParamsWithSyncNotes(dto.params);
     const created = this.templateRepo.create({
       name: dto.name.trim(),
       description: dto.description ?? null,
       effective_from: dto.effective_from,
       effective_to: dto.effective_to,
       salary_level_set_id: dto.salary_level_set_id ?? null,
-      params_json: dto.params,
+      params_json: enrichedParams,
       columns_json: columns,
       is_default: !!dto.is_default,
       created_by: user?.id ? Number(user.id) : null,
       updated_by: user?.id ? Number(user.id) : null,
     });
-    return this.templateRepo.save(created);
+    const saved = await this.templateRepo.save(created);
+    if (saved.is_default) {
+      await this.syncSupportKhachDefinitionFromParams(saved.params_json);
+    }
+    return saved;
   }
 
   async updateTemplate(
@@ -526,12 +647,16 @@ export class KpiPayrollService {
     tpl.effective_from = nextFrom;
     tpl.effective_to = nextTo;
     tpl.salary_level_set_id = nextSetId;
-    tpl.params_json = nextParams;
+    tpl.params_json = this.enrichParamsWithSyncNotes(nextParams);
     tpl.columns_json = nextColumns;
     if (dto.is_default !== undefined) tpl.is_default = dto.is_default;
     tpl.updated_by = user?.id ? Number(user.id) : null;
 
-    return this.templateRepo.save(tpl);
+    const saved = await this.templateRepo.save(tpl);
+    if (saved.is_default && (dto.params !== undefined || dto.is_default)) {
+      await this.syncSupportKhachDefinitionFromParams(saved.params_json);
+    }
+    return saved;
   }
 
   async deleteTemplate(id: number): Promise<{ success: true }> {
@@ -853,7 +978,9 @@ export class KpiPayrollService {
       sheet.template_id = tpl.id;
     }
 
-    if (dto.params) snapshot.params = dto.params;
+    if (dto.params) {
+      snapshot.params = this.enrichParamsWithSyncNotes(dto.params);
+    }
     if (dto.columns) snapshot.columns = normalizeColumnsWithLetters(dto.columns);
     if (dto.salaryLevelSetId !== undefined) {
       snapshot.salaryLevelSetId = dto.salaryLevelSetId;
@@ -884,6 +1011,10 @@ export class KpiPayrollService {
     sheet.template_snapshot_json = snapshot;
     sheet.salary_levels_snapshot_json = levelsInfo.levels;
     await this.sheetRepo.save(sheet);
+
+    if (dto.params) {
+      await this.syncSupportKhachDefinitionFromParams(snapshot.params);
+    }
 
     const rows = await this.rowRepo.find({
       where: { sheet_id: sheet.id },
@@ -1125,7 +1256,7 @@ export class KpiPayrollService {
         status: 'NOT_CREATED',
         templateName: tpl.name,
         salaryLevelSetName: levelsInfo.setName,
-        params: tpl.params_json,
+        params: this.enrichParamsWithSyncNotes(tpl.params_json),
         columns: normalizeColumnsWithLetters(tpl.columns_json),
         salaryLevels: levelsInfo.levels,
         row: null,
@@ -1159,7 +1290,7 @@ export class KpiPayrollService {
         status: sheet.status,
         templateName: snapshot.templateName,
         salaryLevelSetName: snapshot.salaryLevelSetName,
-        params: snapshot.params,
+        params: this.enrichParamsWithSyncNotes(snapshot.params),
         columns: normalizeColumnsWithLetters(snapshot.columns),
         salaryLevels,
         row: null,
@@ -1298,6 +1429,76 @@ export class KpiPayrollService {
       salaryLevelSetName: levelsInfo.setName,
       privacyMode: 'sandbox',
     };
+  }
+
+  // ------------------------------------------------ Two-way KPI sync events
+
+  @OnEvent('kpi.support_khach.definition_updated')
+  async handleSupportKhachDefinitionUpdated(payload: {
+    targetValue?: number;
+  }): Promise<void> {
+    const val = Number(payload?.targetValue);
+    if (!Number.isFinite(val) || val < 1) return;
+
+    // 1. Update all formula templates
+    const templates = await this.templateRepo.find();
+    const updatedTemplates: KpiFormulaTemplate[] = [];
+    for (const tpl of templates) {
+      const { nextParams, changed } = this.applyVisitParamTarget(
+        tpl.params_json,
+        val,
+      );
+      if (changed) {
+        tpl.params_json = nextParams;
+        updatedTemplates.push(tpl);
+      }
+    }
+    if (updatedTemplates.length > 0) {
+      await this.templateRepo.save(updatedTemplates);
+    }
+
+    // 2. Update & recalculate all DRAFT payroll sheets (never touch FINALIZED)
+    const draftSheets = await this.sheetRepo.find({
+      where: { status: KpiPayrollSheetStatus.DRAFT },
+    });
+    for (const sheet of draftSheets) {
+      const snapshot = await this.ensureSheetSnapshot(sheet);
+      const { nextParams, changed } = this.applyVisitParamTarget(
+        snapshot.params,
+        val,
+      );
+      if (!changed) continue;
+
+      snapshot.params = nextParams;
+      sheet.template_snapshot_json = snapshot;
+      await this.sheetRepo.save(sheet);
+
+      const rows = await this.rowRepo.find({
+        where: { sheet_id: sheet.id },
+        order: { employee_code: 'ASC', id: 'ASC' },
+      });
+      if (rows.length > 0) {
+        await this.buildSheetDtoFromStoredRows(sheet, rows);
+      }
+    }
+  }
+
+  @OnEvent('kpi.visit_target.changed')
+  async handleVisitTargetChanged(payload: {
+    periodMonth?: string;
+  }): Promise<void> {
+    const periodMonth = payload?.periodMonth;
+    if (!periodMonth || !PERIOD_REGEX.test(periodMonth)) return;
+
+    const sheet = await this.sheetRepo.findOne({
+      where: {
+        period_month: periodMonth,
+        status: KpiPayrollSheetStatus.DRAFT,
+      },
+    });
+    if (!sheet) return;
+
+    await this.syncAdminSheet(periodMonth);
   }
 }
 

@@ -8,6 +8,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Repository } from 'typeorm';
 import { getRoleNames } from '../common/utils/user-permission.helper';
 import {
@@ -152,6 +153,7 @@ export class CustomerKpiDefinitionsService implements OnModuleInit {
     private readonly definitionRepo: Repository<KpiDefinition>,
     @InjectRepository(KpiTarget)
     private readonly targetRepo: Repository<KpiTarget>,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   /** Nạp 5 tiêu chí mặc định khi bảng nhóm kinh-doanh còn trống. */
@@ -421,7 +423,18 @@ export class CustomerKpiDefinitionsService implements OnModuleInit {
       dto.comparison = undefined;
     }
     Object.assign(definition, dto);
-    return this.definitionRepo.save(definition);
+    const saved = await this.definitionRepo.save(definition);
+    if (
+      saved.team_group === 'kinh-doanh' &&
+      saved.key === 'support_khach' &&
+      saved.scoring_mode === ScoringMode.BINARY &&
+      Number(saved.target_value) >= 1
+    ) {
+      this.eventEmitter.emit('kpi.support_khach.definition_updated', {
+        targetValue: Number(saved.target_value),
+      });
+    }
+    return saved;
   }
 
   async remove(id: number, user: any) {

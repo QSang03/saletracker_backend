@@ -13,6 +13,9 @@ import {
  */
 export const DATA_START_ROW = 5;
 
+export const VISIT_PARAM_SYNC_NOTE =
+  'Đang đồng bộ 2 chiều với cấu hình tiêu chí Support Khách / Thăm hỏi (support_khach). Sửa ở đây sẽ tự cập nhật sang Cấu hình tiêu chí KPI và ngược lại.';
+
 export const DEFAULT_KPI_PARAMS: KpiPayrollParam[] = [
   // Thâm niên & Bằng cấp
   {
@@ -133,6 +136,7 @@ export const DEFAULT_KPI_PARAMS: KpiPayrollParam[] = [
     group: 'KPI Viếng thăm & Kết nối',
     value: 20,
     unit: 'count',
+    description: VISIT_PARAM_SYNC_NOTE,
   },
   {
     key: 'P_VIENG_THAM_THUONG',

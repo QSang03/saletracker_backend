@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { In, Repository } from 'typeorm';
 import { CustomerAppointment } from './customer-appointment.entity';
 import { CustomerAssignment, CustomerTier } from './customer-assignment.entity';
@@ -128,6 +129,7 @@ export class KpiVisitCoverageService {
     private readonly saleDirectory: KpiSaleDirectoryService,
     private readonly customerNames: KpiCustomerNamesService,
     private readonly appointments: CustomerAppointmentsService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   private isPrivileged(user: KpiUser): boolean {
@@ -993,6 +995,15 @@ export class KpiVisitCoverageService {
       });
     });
     await this.targetRepo.save(rows);
+    if (
+      dto.period_type === KpiVisitTargetPeriod.MONTH &&
+      tier === KpiVisitTargetTier.ALL
+    ) {
+      this.eventEmitter.emit('kpi.visit_target.changed', {
+        periodMonth: dto.period_key,
+        saleIds,
+      });
+    }
     return {
       created,
       updated,
@@ -1066,6 +1077,15 @@ export class KpiVisitCoverageService {
     const scoped = await this.scope.scopeUserIds(user);
     this.scope.assertSaleInScope(row.sale_id, scoped);
     await this.targetRepo.remove(row);
+    if (
+      row.period_type === KpiVisitTargetPeriod.MONTH &&
+      row.customer_tier === KpiVisitTargetTier.ALL
+    ) {
+      this.eventEmitter.emit('kpi.visit_target.changed', {
+        periodMonth: row.period_key,
+        saleIds: [Number(row.sale_id)],
+      });
+    }
     return { id, deleted: true };
   }
 }

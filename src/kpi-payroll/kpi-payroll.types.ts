@@ -71,6 +71,8 @@ export interface PayrollRowInput {
   saleId: number;
   values: Record<string, string | number | null>;
   cellFormulaOverrides?: Record<string, string>;
+  isTelesale?: boolean;
+  saleVisitTarget?: number | null;
 }
 
 export interface PayrollRowEvalOutput {

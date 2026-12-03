@@ -12,6 +12,16 @@ import {
   KpiSlaViolation,
 } from '../customer-kpi/kpi-sla-violation.entity';
 import { KpiMonthlyResult } from '../customer-kpi/kpi-monthly-result.entity';
+import {
+  KpiDefinition,
+  ScoringMode,
+} from '../customer-kpi/kpi-definition.entity';
+import {
+  KpiVisitTarget,
+  KpiVisitTargetPeriod,
+  KpiVisitTargetTier,
+  KpiVisitTargetType,
+} from '../customer-kpi/kpi-visit-target.entity';
 import { NkmSaleMap } from '../customer-kpi/nkm-sale-map.entity';
 import { groupBySaleGroup } from '../customer-kpi/kpi-group-count';
 import {
@@ -78,6 +88,10 @@ export class KpiPayrollSyncService {
     private readonly slaViolationRepo: Repository<KpiSlaViolation>,
     @InjectRepository(KpiMonthlyResult)
     private readonly monthlyResultRepo: Repository<KpiMonthlyResult>,
+    @InjectRepository(KpiDefinition)
+    private readonly kpiDefinitionRepo: Repository<KpiDefinition>,
+    @InjectRepository(KpiVisitTarget)
+    private readonly visitTargetRepo: Repository<KpiVisitTarget>,
     @InjectRepository(SaleKpiProfile)
     private readonly profileRepo: Repository<SaleKpiProfile>,
     @InjectRepository(KpiPayrollSheet)
@@ -238,12 +252,24 @@ export class KpiPayrollSyncService {
       for (const t of targets) quarterTargetBySlp.set(t.slp_code, t);
     }
 
-    // 6. Load completed matched visits in month (grouped MẸ/CON)
+    // 6. Load completed matched visits in month (grouped MẸ/CON) & per-sale visit targets
     const visitedGroupsBySale = await this.loadVisitedGroupCounts(
       validSaleIds,
       monthFrom,
       monthTo,
     );
+    const visitTargets = await this.visitTargetRepo.find({
+      where: {
+        sale_id: In(validSaleIds),
+        period_type: KpiVisitTargetPeriod.MONTH,
+        period_key: periodMonth,
+        customer_tier: KpiVisitTargetTier.ALL,
+      },
+    });
+    const visitTargetBySale = new Map<number, KpiVisitTarget>();
+    for (const vt of visitTargets) {
+      visitTargetBySale.set(Number(vt.sale_id), vt);
+    }
 
     // 7. Load SLA 2h violations in month
     const slaViolationsBySale = await this.loadSlaViolationCounts(
@@ -393,6 +419,25 @@ export class KpiPayrollSyncService {
             )?.level ?? null)
           : null;
 
+      const isTelesale = user.isTelesale === true;
+      let saleVisitTarget: number | null = null;
+      if (!isTelesale) {
+        const vt = visitTargetBySale.get(saleId);
+        if (vt) {
+          const rawVal = Number(vt.target_value);
+          if (Number.isFinite(rawVal)) {
+            if (vt.target_type === KpiVisitTargetType.COUNT) {
+              saleVisitTarget = Math.max(0, Math.round(rawVal));
+            } else if (vt.target_type === KpiVisitTargetType.PERCENT) {
+              saleVisitTarget = Math.max(
+                0,
+                Math.ceil((saleBuckets.length * rawVal) / 100),
+              );
+            }
+          }
+        }
+      }
+
       const visitedCustomers = visitedGroupsBySale.get(saleId) ?? 0;
       const slaViolations = slaViolationsBySale.get(saleId) ?? 0;
       const slaConnected = slaViolations === 0 ? 1 : 0;
@@ -419,13 +464,15 @@ export class KpiPayrollSyncService {
           key_ds_month: round2(keyDsMonth),
           non_key_customers_month: nonKeyCustomersMonth,
           non_key_ds_month: round2(nonKeyDsMonth),
-          visited_customers: visitedCustomers,
+          visited_customers: isTelesale ? 'Bỏ qua' : visitedCustomers,
           sla_connected: slaConnected,
           target_ds_quarter: round2(targetDsQuarter),
           actual_ds_quarter: round2(actualDsQuarter),
           unique_key_quarter: uniqueKeyQuarter,
           prev_2m_key_bonus: round2(prev2mKeyBonus),
           prev_under_70_months: prevUnder70,
+          __is_telesale: isTelesale ? 1 : 0,
+          __sale_visit_target: saleVisitTarget,
         },
       });
     }
@@ -664,5 +711,17 @@ export class KpiPayrollSyncService {
     }
 
     return result;
+  }
+
+  async loadGlobalSupportKhachTarget(): Promise<number | null> {
+    const def = await this.kpiDefinitionRepo.findOne({
+      where: {
+        team_group: 'kinh-doanh',
+        key: 'support_khach',
+      },
+    });
+    if (!def || def.scoring_mode !== ScoringMode.BINARY) return null;
+    const val = Number(def.target_value);
+    return Number.isFinite(val) && val >= 1 ? val : null;
   }
 }

@@ -6,6 +6,7 @@ import {
   DEFAULT_KPI_PARAMS,
   DEFAULT_SALARY_LEVELS_FALLBACK,
   DEFAULT_SAMPLE_SIMULATION_ROWS,
+  VISIT_PARAM_SYNC_NOTE,
 } from '../src/kpi-payroll/kpi-payroll.defaults';
 import {
   evaluatePayrollSheet,
@@ -292,6 +293,93 @@ async function runTests() {
   const selfWs = selfWb.getWorksheet('Bảng lương KPI cá nhân')!;
   const h5Val = selfWs.getRow(DATA_START_ROW).getCell(8).value as { formula?: string };
   assert.equal(h5Val?.formula, 'IF(D5="","",G5*P_THAM_NIEN_NAM)', 'Self export must remap row 14 -> row 5');
+
+  console.log('7. Testing isTelesale ("Bỏ qua"), per-sale visit target, and sync note...');
+  const visitParam = DEFAULT_KPI_PARAMS.find((p) => p.key === 'P_VIENG_THAM_TARGET');
+  assert.ok(visitParam, 'P_VIENG_THAM_TARGET param must exist');
+  assert.equal(
+    visitParam!.description,
+    VISIT_PARAM_SYNC_NOTE,
+    'P_VIENG_THAM_TARGET must carry the two-way sync note',
+  );
+
+  const telesaleAndTargetEval = evaluatePayrollSheet({
+    columns: DEFAULT_KPI_COLUMNS,
+    params: DEFAULT_KPI_PARAMS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: [
+      {
+        ...DEFAULT_SAMPLE_SIMULATION_ROWS[0],
+        rowIndex: 0,
+        saleId: 201,
+        isTelesale: true,
+        values: {
+          ...DEFAULT_SAMPLE_SIMULATION_ROWS[0].values,
+          visited_customers: 'Bỏ qua',
+        },
+      },
+      {
+        ...DEFAULT_SAMPLE_SIMULATION_ROWS[0],
+        rowIndex: 1,
+        saleId: 202,
+        isTelesale: false,
+        saleVisitTarget: 15,
+        values: {
+          ...DEFAULT_SAMPLE_SIMULATION_ROWS[0].values,
+          visited_customers: 16,
+        },
+      },
+    ],
+  });
+
+  assert.equal(
+    telesaleAndTargetEval.formulaErrors.length,
+    0,
+    'Telesale "Bỏ qua" and per-sale target rows must evaluate without #VALUE! or formula errors',
+  );
+  const teleRow = telesaleAndTargetEval.rows[0];
+  assert.equal(teleRow.computedValues.target_visits, 'Bỏ qua');
+  assert.equal(teleRow.computedValues.visited_customers, 'Bỏ qua');
+  assert.equal(teleRow.computedValues.visit_pct, 'Bỏ qua');
+  assert.equal(teleRow.computedValues.visit_bonus, 'Bỏ qua');
+  assert.equal(teleRow.appliedFormulas.visit_bonus?.formula, '="Bỏ qua"');
+  assert.equal(
+    typeof teleRow.computedValues.monthly_total_income,
+    'number',
+    'monthly_total_income must remain numeric when AE is "Bỏ qua"',
+  );
+
+  const customTargetRow = telesaleAndTargetEval.rows[1];
+  assert.equal(customTargetRow.computedValues.target_visits, 15);
+  closeTo(customTargetRow.computedValues.visit_pct, 16 / 15, 'Per-sale visit target pct');
+  closeTo(customTargetRow.computedValues.visit_bonus, 1000000, '16 >= 15 earns 1,000,000 visit bonus');
+  closeTo(
+    telesaleAndTargetEval.totals.visit_bonus,
+    1000000,
+    'totals.visit_bonus must ignore Telesale "Bỏ qua" cleanly',
+  );
+
+  const maskedTele = maskSheetResponseForAdmin({
+    ...fakeAdminSheet,
+    rows: [
+      {
+        ...fakeAdminSheet.rows[0],
+        saleId: 201,
+        syncedInputs: {
+          ...fakeAdminSheet.rows[0].syncedInputs,
+          visited_customers: 'Bỏ qua',
+          __is_telesale: 1,
+        },
+        computedValues: teleRow.computedValues,
+        appliedFormulas: teleRow.appliedFormulas,
+      },
+    ],
+    totals: telesaleAndTargetEval.totals,
+  });
+  assert.equal(maskedTele.rows[0].computedValues.target_visits, 'Bỏ qua');
+  assert.equal(maskedTele.rows[0].computedValues.visited_customers, 'Bỏ qua');
+  assert.equal(maskedTele.rows[0].computedValues.visit_pct, 'Bỏ qua');
+  assert.equal(maskedTele.rows[0].computedValues.visit_bonus, null, 'AE visit_bonus stays masked for Admin');
 
   console.log('ALL KPI PAYROLL BACKEND TESTS PASSED!');
 }
