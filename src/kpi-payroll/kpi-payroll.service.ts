@@ -655,13 +655,30 @@ export class KpiPayrollService {
         row.auto_level = item.autoLevel;
         row.synced_inputs_json = item.syncedInputs;
         row.synced_at = now;
-        if (!row.level_is_overridden && profile?.level_override != null) {
-          row.manual_inputs_json = {
-            ...(row.manual_inputs_json ?? {}),
-            level: Number(profile.level_override),
-          };
-          row.level_is_overridden = true;
-          row.level_override_note = profile.level_override_note ?? null;
+        if (profile) {
+          const manual = { ...(row.manual_inputs_json ?? {}) };
+          if (
+            (manual.seniority_years == null ||
+              Number(manual.seniority_years) === 0) &&
+            Number(profile.seniority_years) > 0
+          ) {
+            manual.seniority_years = Number(profile.seniority_years);
+          }
+          if (!manual.education_level && profile.education_level) {
+            manual.education_level = profile.education_level;
+          }
+          if (
+            (manual.allowance == null || Number(manual.allowance) === 0) &&
+            Number(profile.default_allowance) > 0
+          ) {
+            manual.allowance = Number(profile.default_allowance);
+          }
+          if (!row.level_is_overridden && profile.level_override != null) {
+            manual.level = Number(profile.level_override);
+            row.level_is_overridden = true;
+            row.level_override_note = profile.level_override_note ?? null;
+          }
+          row.manual_inputs_json = manual;
         }
       }
       updatedRows.push(row);
@@ -997,7 +1014,60 @@ export class KpiPayrollService {
       profile.default_allowance = dto.default_allowance;
     }
     profile.updated_by = user?.id ? Number(user.id) : null;
-    return this.profileRepo.save(profile);
+    const saved = await this.profileRepo.save(profile);
+
+    // Propagate updated profile defaults into all existing DRAFT sheets (never touch FINALIZED sheets).
+    const draftSheets = await this.sheetRepo.find({
+      where: { status: KpiPayrollSheetStatus.DRAFT },
+    });
+    for (const sheet of draftSheets) {
+      const targetRow = await this.rowRepo.findOne({
+        where: { sheet_id: sheet.id, sale_id: saleId },
+      });
+      if (!targetRow) continue;
+
+      const manual = { ...(targetRow.manual_inputs_json ?? {}) };
+      if (dto.seniority_years !== undefined) {
+        manual.seniority_years = Number(saved.seniority_years) || 0;
+      }
+      if (dto.education_level !== undefined) {
+        if (saved.education_level) {
+          manual.education_level = saved.education_level;
+        } else {
+          delete manual.education_level;
+        }
+      }
+      if (dto.default_allowance !== undefined) {
+        manual.allowance = Number(saved.default_allowance) || 0;
+      }
+      if (dto.level_override !== undefined) {
+        if (saved.level_override != null) {
+          manual.level = Number(saved.level_override);
+          targetRow.level_is_overridden = true;
+          targetRow.level_override_note = saved.level_override_note ?? null;
+        } else {
+          delete manual.level;
+          targetRow.level_is_overridden = false;
+          targetRow.level_override_note = null;
+        }
+      } else if (
+        dto.level_override_note !== undefined &&
+        targetRow.level_is_overridden
+      ) {
+        targetRow.level_override_note = saved.level_override_note ?? null;
+      }
+
+      targetRow.manual_inputs_json = manual;
+      await this.rowRepo.save(targetRow);
+
+      const allRows = await this.rowRepo.find({
+        where: { sheet_id: sheet.id },
+        order: { employee_code: 'ASC', id: 'ASC' },
+      });
+      await this.buildSheetDtoFromStoredRows(sheet, allRows);
+    }
+
+    return saved;
   }
 
   // ----------------------------------------- Self View (Strict Self-Only)
