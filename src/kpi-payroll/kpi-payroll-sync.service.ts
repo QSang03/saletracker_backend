@@ -309,8 +309,14 @@ export class KpiPayrollSyncService {
         empCode && mapByEmpCode.get(empCode)?.[0]?.dept_code
           ? mapByEmpCode.get(empCode)![0].dept_code
           : null;
+      const ipDeptNames = (user.departments ?? [])
+        .filter(
+          (d) => d?.server_ip && String(d.server_ip).trim() !== '' && !d.deletedAt,
+        )
+        .map((d) => String(d.name ?? '').trim())
+        .filter(Boolean);
       const teamName =
-        user.departments?.[0]?.name ?? mapDept ?? null;
+        ipDeptNames.length > 0 ? ipDeptNames.join(', ') : (mapDept ?? null);
       const slps = slpCodesBySale.get(saleId) ?? [];
       const saleBuckets = bucketsBySale.get(saleId) ?? [];
 
