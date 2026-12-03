@@ -242,6 +242,90 @@ async function runTests() {
   assert.equal(masked.rows[0].computedValues.warning_status, 'Đạt');
   assert.ok(masked.rows[0].appliedFormulas.period_total_payout.formula, 'Admin still sees formula string');
 
+  // Masked status indicators (pass/fail without exposing numbers)
+  assert.deepEqual(masked.rows[0].maskedStatus?.level_salary, {
+    sign: 'positive',
+    tone: 'pass',
+    label: '> 0',
+  });
+  assert.deepEqual(masked.rows[0].maskedStatus?.visit_bonus, {
+    sign: 'positive',
+    tone: 'pass',
+    label: '> 0',
+  });
+  assert.deepEqual(masked.rows[0].maskedStatus?.key_clawback, {
+    sign: 'zero',
+    tone: 'pass',
+    label: 'Không thu hồi',
+  });
+
+  // Test fail/clawback & non-quarter-settlement maskedStatus on multi-row sheet
+  const evalNonQuarter = evaluatePayrollSheet({
+    columns: DEFAULT_KPI_COLUMNS,
+    params: DEFAULT_KPI_PARAMS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: [
+      {
+        ...DEFAULT_SAMPLE_SIMULATION_ROWS[1],
+        rowIndex: 0,
+        values: { ...DEFAULT_SAMPLE_SIMULATION_ROWS[1].values, is_quarter_settlement: 0 },
+      },
+    ],
+  });
+  const maskedMulti = maskSheetResponseForAdmin({
+    ...fakeAdminSheet,
+    rows: [
+      fakeAdminSheet.rows[0],
+      {
+        ...fakeAdminSheet.rows[0],
+        saleId: 102,
+        rowNumber: 6,
+        syncedInputs: { ...DEFAULT_SAMPLE_SIMULATION_ROWS[1].values },
+        manualInputs: { is_quarter_settlement: 0 },
+        computedValues: evalNonQuarter.rows[0].computedValues,
+        appliedFormulas: evalNonQuarter.rows[0].appliedFormulas,
+      },
+      {
+        ...fakeAdminSheet.rows[0],
+        saleId: 104,
+        rowNumber: 7,
+        syncedInputs: { ...DEFAULT_SAMPLE_SIMULATION_ROWS[3].values },
+        manualInputs: { is_quarter_settlement: 1 },
+        computedValues: res.rows[3].computedValues,
+        appliedFormulas: res.rows[3].appliedFormulas,
+      },
+    ],
+  });
+  assert.deepEqual(maskedMulti.rows[1].maskedStatus?.visit_bonus, {
+    sign: 'zero',
+    tone: 'fail',
+    label: '= 0',
+  });
+  assert.deepEqual(maskedMulti.rows[1].maskedStatus?.excess_quarter_bonus, {
+    sign: 'zero',
+    tone: 'neutral',
+    label: 'Chưa chốt quý',
+  });
+  assert.deepEqual(maskedMulti.rows[2].maskedStatus?.key_clawback, {
+    sign: 'positive',
+    tone: 'fail',
+    label: 'Bị thu hồi',
+  });
+  assert.deepEqual(maskedMulti.maskedTotalsSummary?.visit_bonus, {
+    passCount: 2,
+    failCount: 1,
+    neutralCount: 0,
+    errorCount: 0,
+    totalRows: 3,
+  });
+  assert.deepEqual(maskedMulti.maskedTotalsSummary?.key_clawback, {
+    passCount: 1,
+    failCount: 1,
+    neutralCount: 1,
+    errorCount: 0,
+    totalRows: 3,
+  });
+
   console.log('6. Testing Excel export (Admin masked vs Sale self)...');
   const exporter = new KpiPayrollExportService();
   const adminExport = await exporter.exportAdminMaskedSheet(masked);
@@ -380,6 +464,11 @@ async function runTests() {
   assert.equal(maskedTele.rows[0].computedValues.visited_customers, 'Bỏ qua');
   assert.equal(maskedTele.rows[0].computedValues.visit_pct, 'Bỏ qua');
   assert.equal(maskedTele.rows[0].computedValues.visit_bonus, null, 'AE visit_bonus stays masked for Admin');
+  assert.deepEqual(maskedTele.rows[0].maskedStatus?.visit_bonus, {
+    sign: 'skipped',
+    tone: 'neutral',
+    label: 'Bỏ qua',
+  });
 
   console.log('ALL KPI PAYROLL BACKEND TESTS PASSED!');
 }

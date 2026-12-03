@@ -96,6 +96,30 @@ export interface PayrollEvalResult {
   formulaErrors: PayrollFormulaErrorItem[];
 }
 
+export type MaskedCellSign =
+  | 'positive'
+  | 'zero'
+  | 'negative'
+  | 'skipped'
+  | 'empty'
+  | 'error';
+
+export type MaskedCellTone = 'pass' | 'fail' | 'neutral' | 'error';
+
+export interface MaskedCellStatus {
+  sign: MaskedCellSign;
+  tone: MaskedCellTone;
+  label: string;
+}
+
+export interface MaskedColumnSummary {
+  passCount: number;
+  failCount: number;
+  neutralCount: number;
+  errorCount: number;
+  totalRows: number;
+}
+
 export interface KpiPayrollRowDto {
   id?: number;
   saleId: number;
@@ -112,6 +136,7 @@ export interface KpiPayrollRowDto {
   computedValues: Record<string, string | number | null>;
   appliedFormulas: Record<string, AppliedCellFormula>;
   formulaErrors: Record<string, string>;
+  maskedStatus?: Record<string, MaskedCellStatus>;
   syncedAt: string | null;
 }
 
@@ -134,6 +159,7 @@ export interface KpiPayrollSheetResponse {
   totals: Record<string, number | null>;
   formulaErrors: PayrollFormulaErrorItem[];
   maskedColumnKeys: string[];
+  maskedTotalsSummary?: Record<string, MaskedColumnSummary>;
   privacyMode: 'admin_masked' | 'self_unmasked' | 'sandbox';
   lastSyncedAt: string | null;
   finalizedAt: string | null;

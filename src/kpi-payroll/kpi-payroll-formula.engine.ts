@@ -9,6 +9,8 @@ import {
   KpiPayrollParam,
   KpiPayrollRowDto,
   KpiPayrollSheetResponse,
+  MaskedCellStatus,
+  MaskedColumnSummary,
   PayrollEvalResult,
   PayrollFormulaErrorItem,
   PayrollRowEvalOutput,
@@ -287,12 +289,73 @@ export function validateTemplateConfig(
   };
 }
 
+const CLAWBACK_SALARY_KEYS = new Set(['key_clawback']);
+const QUARTER_SETTLEMENT_SALARY_KEYS = new Set([
+  'excess_quarter_bonus',
+  'cash_quarter_bonus',
+  'key_clawback',
+]);
+const NEUTRAL_ZERO_SALARY_KEYS = new Set(['prev_2m_key_bonus']);
+
+function classifyMaskedCell(
+  key: string,
+  rawVal: string | number | null | undefined,
+  hasError: boolean,
+  isQuarterSettled: boolean,
+): MaskedCellStatus {
+  if (hasError) {
+    return { sign: 'error', tone: 'error', label: 'Lỗi CT' };
+  }
+  if (rawVal === 'Bỏ qua') {
+    return { sign: 'skipped', tone: 'neutral', label: 'Bỏ qua' };
+  }
+  if (rawVal === null || rawVal === undefined || rawVal === '') {
+    return { sign: 'empty', tone: 'neutral', label: 'Trống' };
+  }
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+    if (
+      QUARTER_SETTLEMENT_SALARY_KEYS.has(key) &&
+      !isQuarterSettled &&
+      rawVal === 0
+    ) {
+      return { sign: 'zero', tone: 'neutral', label: 'Chưa chốt quý' };
+    }
+    if (CLAWBACK_SALARY_KEYS.has(key)) {
+      if (rawVal > 0) {
+        return { sign: 'positive', tone: 'fail', label: 'Bị thu hồi' };
+      }
+      if (rawVal === 0) {
+        return { sign: 'zero', tone: 'pass', label: 'Không thu hồi' };
+      }
+      return { sign: 'negative', tone: 'neutral', label: '< 0' };
+    }
+    if (NEUTRAL_ZERO_SALARY_KEYS.has(key)) {
+      if (rawVal > 0) {
+        return { sign: 'positive', tone: 'pass', label: '> 0' };
+      }
+      if (rawVal === 0) {
+        return { sign: 'zero', tone: 'neutral', label: '= 0' };
+      }
+      return { sign: 'negative', tone: 'fail', label: '< 0' };
+    }
+    if (rawVal > 0) {
+      return { sign: 'positive', tone: 'pass', label: '> 0' };
+    }
+    if (rawVal === 0) {
+      return { sign: 'zero', tone: 'fail', label: '= 0' };
+    }
+    return { sign: 'negative', tone: 'fail', label: '< 0' };
+  }
+  return { sign: 'empty', tone: 'neutral', label: 'Ẩn' };
+}
+
 /**
  * STRICT SALARY PRIVACY GUARD:
  * Strips every `isSalaryOutput: true` field from Admin Official API responses
  * (`computedValues`, `syncedInputs`, `manualInputs`, `totals`) so NO role (not even Admin)
  * can see another employee's final salary/bonus numbers.
- * Admin ONLY retains inputs, non-salary KPI metrics, and `appliedFormulas`.
+ * Admin ONLY retains inputs, non-salary KPI metrics, `appliedFormulas`,
+ * and fixed pass/fail status indicators (`maskedStatus` & `maskedTotalsSummary`).
  */
 export function maskSheetResponseForAdmin(
   sheet: KpiPayrollSheetResponse,
@@ -301,12 +364,50 @@ export function maskSheetResponseForAdmin(
     sheet.columns.filter((col) => col.isSalaryOutput).map((col) => col.key),
   );
 
+  const maskedTotalsSummary: Record<string, MaskedColumnSummary> = {};
+  for (const key of salaryKeys) {
+    maskedTotalsSummary[key] = {
+      passCount: 0,
+      failCount: 0,
+      neutralCount: 0,
+      errorCount: 0,
+      totalRows: sheet.rows.length,
+    };
+  }
+
   const maskedRows: KpiPayrollRowDto[] = sheet.rows.map((row) => {
     const computedValues = { ...row.computedValues };
     const syncedInputs = { ...row.syncedInputs };
     const manualInputs = { ...row.manualInputs };
+    const maskedStatus: Record<string, MaskedCellStatus> = {};
+    const isQuarterSettled =
+      Number(
+        row.computedValues.is_quarter_settlement ??
+          row.manualInputs.is_quarter_settlement ??
+          row.syncedInputs.is_quarter_settlement ??
+          (sheet.isQuarterSettlement ? 1 : 0),
+      ) === 1;
 
     for (const key of salaryKeys) {
+      const status =
+        sheet.privacyMode === 'admin_masked' && row.maskedStatus?.[key]
+          ? row.maskedStatus[key]
+          : classifyMaskedCell(
+              key,
+              row.computedValues[key],
+              Boolean(row.formulaErrors?.[key]),
+              isQuarterSettled,
+            );
+      maskedStatus[key] = status;
+
+      const summary = maskedTotalsSummary[key];
+      if (summary) {
+        if (status.tone === 'pass') summary.passCount += 1;
+        else if (status.tone === 'fail') summary.failCount += 1;
+        else if (status.tone === 'error') summary.errorCount += 1;
+        else summary.neutralCount += 1;
+      }
+
       if (key in computedValues) computedValues[key] = null;
       if (key in syncedInputs) syncedInputs[key] = null;
       if (key in manualInputs) manualInputs[key] = null;
@@ -317,6 +418,7 @@ export function maskSheetResponseForAdmin(
       syncedInputs,
       manualInputs,
       computedValues,
+      maskedStatus,
     };
   });
 
@@ -332,6 +434,7 @@ export function maskSheetResponseForAdmin(
     rows: maskedRows,
     totals: maskedTotals,
     maskedColumnKeys: [...salaryKeys],
+    maskedTotalsSummary,
     privacyMode: 'admin_masked',
   };
 }
