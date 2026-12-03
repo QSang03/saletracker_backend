@@ -690,6 +690,34 @@ export class KpiPayrollService {
     }));
   }
 
+  private async refreshDraftRowTeamNames(
+    sheet: KpiPayrollSheet,
+    rows: KpiPayrollRow[],
+  ): Promise<void> {
+    if (sheet.status !== KpiPayrollSheetStatus.DRAFT || rows.length === 0) {
+      return;
+    }
+    const liveTeams = await this.syncService.loadLiveTeamNames(
+      rows.map((r) => r.sale_id),
+    );
+    const dirtyRows: KpiPayrollRow[] = [];
+    for (const row of rows) {
+      if (!liveTeams.has(row.sale_id)) continue;
+      const nextTeam = liveTeams.get(row.sale_id) ?? null;
+      if (row.team_name !== nextTeam) {
+        row.team_name = nextTeam;
+        row.synced_inputs_json = {
+          ...(row.synced_inputs_json ?? {}),
+          team_name: nextTeam,
+        };
+        dirtyRows.push(row);
+      }
+    }
+    if (dirtyRows.length > 0) {
+      await this.rowRepo.save(dirtyRows);
+    }
+  }
+
   async getAdminSheet(period?: string): Promise<KpiPayrollSheetResponse> {
     const periodMonth = this.normalizePeriod(period);
     const sheet = await this.getOrCreateSheetEntity(periodMonth);
@@ -703,6 +731,7 @@ export class KpiPayrollService {
       return this.syncAdminSheet(periodMonth);
     }
 
+    await this.refreshDraftRowTeamNames(sheet, rows);
     const dto = await this.buildSheetDtoFromStoredRows(sheet, rows);
     return maskSheetResponseForAdmin(dto);
   }
@@ -1297,6 +1326,8 @@ export class KpiPayrollService {
         privacyMode: 'self_unmasked',
       };
     }
+
+    await this.refreshDraftRowTeamNames(sheet, rows);
 
     // Recompute if DRAFT or missing computedValues, then extract ONLY the viewer's own row
     const fullSheet = await this.recalculateAndSaveSheet(

@@ -309,14 +309,7 @@ export class KpiPayrollSyncService {
         empCode && mapByEmpCode.get(empCode)?.[0]?.dept_code
           ? mapByEmpCode.get(empCode)![0].dept_code
           : null;
-      const ipDeptNames = (user.departments ?? [])
-        .filter(
-          (d) => d?.server_ip && String(d.server_ip).trim() !== '' && !d.deletedAt,
-        )
-        .map((d) => String(d.name ?? '').trim())
-        .filter(Boolean);
-      const teamName =
-        ipDeptNames.length > 0 ? ipDeptNames.join(', ') : (mapDept ?? null);
+      const teamName = this.resolveTeamName(user, mapDept);
       const slps = slpCodesBySale.get(saleId) ?? [];
       const saleBuckets = bucketsBySale.get(saleId) ?? [];
 
@@ -716,6 +709,59 @@ export class KpiPayrollSyncService {
       if (streak > 0) result.set(saleId, streak);
     }
 
+    return result;
+  }
+
+  private resolveTeamName(
+    user: User | undefined,
+    mapDept: string | null,
+  ): string | null {
+    const ipDeptNames = (user?.departments ?? [])
+      .filter(
+        (d) =>
+          d?.server_ip && String(d.server_ip).trim() !== '' && !d.deletedAt,
+      )
+      .map((d) => String(d.name ?? '').trim())
+      .filter(Boolean);
+    return ipDeptNames.length > 0 ? ipDeptNames.join(', ') : (mapDept ?? null);
+  }
+
+  async loadLiveTeamNames(saleIds: number[]): Promise<Map<number, string | null>> {
+    const result = new Map<number, string | null>();
+    if (saleIds.length === 0) return result;
+
+    const users = await this.userRepo
+      .createQueryBuilder('u')
+      .leftJoinAndSelect('u.departments', 'd')
+      .where('u.id IN (:...saleIds)', { saleIds })
+      .andWhere('u.deletedAt IS NULL')
+      .getMany();
+
+    const empCodes = [
+      ...new Set(
+        users
+          .map((u) => String(u.employeeCode ?? '').trim())
+          .filter(Boolean),
+      ),
+    ];
+    const deptCodeByEmpCode = new Map<string, string>();
+    if (empCodes.length > 0) {
+      const maps = await this.saleMapRepo.find({
+        where: { employee_code: In(empCodes), is_active: true },
+      });
+      for (const m of maps) {
+        const code = String(m.employee_code ?? '').trim();
+        if (code && m.dept_code && !deptCodeByEmpCode.has(code)) {
+          deptCodeByEmpCode.set(code, m.dept_code);
+        }
+      }
+    }
+
+    for (const user of users) {
+      const empCode = String(user.employeeCode ?? '').trim();
+      const mapDept = empCode ? (deptCodeByEmpCode.get(empCode) ?? null) : null;
+      result.set(user.id, this.resolveTeamName(user, mapDept));
+    }
     return result;
   }
 
