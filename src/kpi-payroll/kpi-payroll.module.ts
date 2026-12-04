@@ -22,6 +22,7 @@ import { KpiPayrollExportService } from './kpi-payroll-export.service';
 import { KpiPayrollService } from './kpi-payroll.service';
 import { KpiPayrollAdminController } from './kpi-payroll-admin.controller';
 import { KpiPayrollSelfController } from './kpi-payroll-self.controller';
+import { KpiPayrollTeamController } from './kpi-payroll-team.controller';
 
 @Module({
   imports: [
@@ -46,7 +47,11 @@ import { KpiPayrollSelfController } from './kpi-payroll-self.controller';
       KpiVisitTarget,
     ]),
   ],
-  controllers: [KpiPayrollAdminController, KpiPayrollSelfController],
+  controllers: [
+    KpiPayrollAdminController,
+    KpiPayrollTeamController,
+    KpiPayrollSelfController,
+  ],
   providers: [
     KpiPayrollSyncService,
     KpiPayrollExportService,

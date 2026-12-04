@@ -43,17 +43,27 @@ export class KpiPayrollExportService {
 
     sheet.rows.forEach((row, idx) => {
       const rowNumber = DATA_START_ROW + idx;
+      const sourceRowNum = row.rowNumber;
+      const remapPattern =
+        sourceRowNum && sourceRowNum !== rowNumber
+          ? new RegExp(`(?<=[A-Z])${sourceRowNum}(?![0-9])`, 'g')
+          : null;
       const excelRow = ws.getRow(rowNumber);
       sheet.columns.forEach((col, colIdx) => {
         const cell = excelRow.getCell(colIdx + 1);
         const applied = row.appliedFormulas[col.key];
         const isMaskedSalary = col.isSalaryOutput;
+        const remappedFormula = applied?.formula
+          ? remapPattern
+            ? applied.formula.replace(remapPattern, String(rowNumber))
+            : applied.formula
+          : null;
 
         if (isMaskedSalary) {
           // Write plain text only (NEVER a live Excel formula) so Excel does not evaluate real employee salaries on open.
-          cell.value = applied?.formula ? applied.formula : '••••••';
-        } else if (applied?.formula) {
-          cell.value = { formula: applied.formula.replace(/^=/, '') };
+          cell.value = remappedFormula ? remappedFormula : '••••••';
+        } else if (remappedFormula) {
+          cell.value = { formula: remappedFormula.replace(/^=/, '') };
         } else {
           const val = row.computedValues[col.key] ?? null;
           cell.value = val as any;

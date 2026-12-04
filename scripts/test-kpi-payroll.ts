@@ -348,6 +348,11 @@ async function runTests() {
     rowNumber: 14,
     appliedFormulas: {
       ...fakeAdminSheet.rows[0].appliedFormulas,
+      target_ds_month: {
+        formula: '=IF(D14="","",VLOOKUP(D14,SalaryLevels!$A$2:$C$501,2,FALSE))',
+        isOverride: false,
+        colLetter: 'E',
+      },
       seniority_bonus: {
         formula: '=IF(D14="","",G14*P_THAM_NIEN_NAM)',
         isOverride: false,
@@ -355,6 +360,26 @@ async function runTests() {
       },
     },
   };
+  const filteredMaskedExport = await exporter.exportAdminMaskedSheet({
+    ...masked,
+    rows: [shiftedRow],
+  });
+  const filteredWb = new ExcelJS.Workbook();
+  await filteredWb.xlsx.load(filteredMaskedExport.buffer as any);
+  const filteredWs = filteredWb.getWorksheet('Mô phỏng toàn bộ')!;
+  const maskedE5 = filteredWs.getRow(DATA_START_ROW).getCell(5).value as { formula?: string };
+  assert.equal(
+    maskedE5?.formula,
+    'IF(D5="","",VLOOKUP(D5,SalaryLevels!$A$2:$C$501,2,FALSE))',
+    'Filtered masked export must remap non-salary formula row 14 -> row 5',
+  );
+  const maskedH5 = filteredWs.getRow(DATA_START_ROW).getCell(8).value;
+  assert.equal(typeof maskedH5, 'string', 'Masked salary column in filtered export must stay plain string');
+  assert.equal(
+    maskedH5,
+    '=IF(D5="","",G5*P_THAM_NIEN_NAM)',
+    'Filtered masked export must remap masked plain-text formula row 14 -> row 5',
+  );
   const selfExport = await exporter.exportMyPayroll({
     hasRow: true,
     periodMonth: '2026-12',

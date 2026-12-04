@@ -9,6 +9,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { In, Repository } from 'typeorm';
 import { SalaryLevelsService } from '../salary_levels/salary_levels.service';
 import { SalaryLevelSet } from '../salary_levels/salary_level_set.entity';
+import { User } from '../users/user.entity';
 import {
   fiscalQuarterOf,
   fiscalQuarterRange,
@@ -95,6 +96,8 @@ export class KpiPayrollService {
     private readonly simulationRepo: Repository<KpiSimulationScenario>,
     @InjectRepository(KpiDefinition)
     private readonly kpiDefinitionRepo: Repository<KpiDefinition>,
+    @InjectRepository(User)
+    private readonly userRepo: Repository<User>,
     private readonly salaryLevelsService: SalaryLevelsService,
     private readonly syncService: KpiPayrollSyncService,
   ) {}
@@ -734,6 +737,162 @@ export class KpiPayrollService {
     await this.refreshDraftRowTeamNames(sheet, rows);
     const dto = await this.buildSheetDtoFromStoredRows(sheet, rows);
     return maskSheetResponseForAdmin(dto);
+  }
+
+  // -------------------------------------- Team Read-Only Views (Manager / PM)
+
+  private async resolveTeamPayrollScope(
+    user: KpiUser | null | undefined,
+  ): Promise<number[] | undefined> {
+    if (!user?.id) {
+      throw new ForbiddenException('Không xác định được người dùng');
+    }
+    const viewerId = Number(user.id);
+    const roles = (user.roles ?? []).map((role) =>
+      (typeof role === 'string' ? role : (role?.name ?? '')).toLowerCase(),
+    );
+
+    if (roles.includes('admin') || roles.includes('pm-khach-hang')) {
+      return undefined;
+    }
+
+    const isManager =
+      roles.includes('manager') || roles.some((r) => r.startsWith('manager-'));
+    if (!isManager) {
+      throw new ForbiddenException(
+        'Chỉ Admin, PM Khách hàng hoặc Quản lý phòng ban được xem bảng KPI nhân sự',
+      );
+    }
+
+    const dbUser = await this.userRepo
+      .createQueryBuilder('u')
+      .leftJoinAndSelect('u.departments', 'd')
+      .where('u.id = :id', { id: viewerId })
+      .andWhere('u.deletedAt IS NULL')
+      .getOne();
+
+    const depts = dbUser?.departments ?? user.departments ?? [];
+    const departmentIds = depts
+      .filter(
+        (d: any) =>
+          d?.server_ip &&
+          String(d.server_ip).trim() !== '' &&
+          !d.deletedAt &&
+          typeof d?.id === 'number',
+      )
+      .map((d: any) => Number(d.id));
+
+    if (departmentIds.length === 0) {
+      return [viewerId];
+    }
+
+    const deptUsers = await this.userRepo
+      .createQueryBuilder('u')
+      .innerJoin('u.departments', 'd')
+      .select('u.id', 'id')
+      .where('d.id IN (:...departmentIds)', { departmentIds })
+      .andWhere('u.deletedAt IS NULL')
+      .getRawMany<{ id: number | string }>();
+
+    const idSet = new Set<number>();
+    if (dbUser) idSet.add(viewerId);
+    for (const row of deptUsers) {
+      const uid = Number(row.id);
+      if (uid) idSet.add(uid);
+    }
+    return [...idSet];
+  }
+
+  async listTeamSheets(user: KpiUser) {
+    await this.resolveTeamPayrollScope(user);
+    return this.listSheets();
+  }
+
+  async getTeamSheet(
+    period: string | undefined,
+    user: KpiUser,
+  ): Promise<KpiPayrollSheetResponse> {
+    const scopedSaleIds = await this.resolveTeamPayrollScope(user);
+    const periodMonth = this.normalizePeriod(period);
+    const sheet = await this.sheetRepo.findOne({
+      where: { period_month: periodMonth },
+    });
+
+    if (!sheet) {
+      const qMeta = this.getQuarterMeta(periodMonth);
+      const tpl = await this.resolveTemplateForPeriod(periodMonth);
+      const levelsInfo = await this.resolveSalaryLevelsForPeriod(
+        periodMonth,
+        tpl.salary_level_set_id,
+      );
+      const columns = normalizeColumnsWithLetters(tpl.columns_json);
+      const totals: Record<string, number | null> = {};
+      for (const col of columns) {
+        if (col.summable) totals[col.key] = 0;
+      }
+      return maskSheetResponseForAdmin({
+        id: 0,
+        periodMonth,
+        fiscalYear: qMeta.fiscalYear,
+        quarter: qMeta.quarter,
+        quarterLabel: qMeta.quarterLabel,
+        isQuarterSettlement: qMeta.isQuarterEndMonth,
+        status: KpiPayrollSheetStatus.DRAFT,
+        templateId: tpl.id,
+        templateName: tpl.name,
+        salaryLevelSetId: levelsInfo.setId,
+        salaryLevelSetName: levelsInfo.setName,
+        params: this.enrichParamsWithSyncNotes(tpl.params_json),
+        columns,
+        salaryLevels: levelsInfo.levels,
+        rows: [],
+        totals,
+        formulaErrors: [],
+        maskedColumnKeys: [],
+        privacyMode: 'self_unmasked',
+        lastSyncedAt: null,
+        finalizedAt: null,
+        finalizedBy: null,
+      });
+    }
+
+    const rows = await this.rowRepo.find({
+      where: { sheet_id: sheet.id },
+      order: { employee_code: 'ASC', id: 'ASC' },
+    });
+
+    await this.refreshDraftRowTeamNames(sheet, rows);
+    const fullDto = await this.buildSheetDtoFromStoredRows(sheet, rows);
+
+    if (scopedSaleIds === undefined) {
+      return maskSheetResponseForAdmin(fullDto);
+    }
+
+    const scopedSet = new Set(scopedSaleIds);
+    const scopedRows = fullDto.rows.filter((r) => scopedSet.has(r.saleId));
+    const scopedRowNumbers = new Set(scopedRows.map((r) => r.rowNumber));
+    const scopedFormulaErrors = fullDto.formulaErrors.filter((e) =>
+      scopedRowNumbers.has(e.rowNumber),
+    );
+    const scopedTotals: Record<string, number | null> = {};
+    for (const col of fullDto.columns) {
+      if (!col.summable) continue;
+      let sum = 0;
+      for (const r of scopedRows) {
+        const val = r.computedValues[col.key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          sum += val;
+        }
+      }
+      scopedTotals[col.key] = sum;
+    }
+
+    return maskSheetResponseForAdmin({
+      ...fullDto,
+      rows: scopedRows,
+      totals: scopedTotals,
+      formulaErrors: scopedFormulaErrors,
+    });
   }
 
   async syncAdminSheet(period?: string): Promise<KpiPayrollSheetResponse> {
