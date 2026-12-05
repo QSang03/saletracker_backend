@@ -34,8 +34,13 @@ const maps = [{ slp_code: 251, employee_code: 'NKDS55', is_active: true }];
 const users = [{ id: 57, employeeCode: 'NKDS55', deletedAt: null }];
 const customers = [
   { id: 8, customer_code: 'HQC_TEST', sap_code: 'C8', status: 'active' },
-  { id: 9, customer_code: 'HQC_TEST', sap_code: 'C9', status: 'active' },
+  { id: 9, customer_code: 'HQC_TEST_OTHER', sap_code: 'C9', status: 'active' },
   { id: 10, customer_code: 'HQS_Q08_SM_ATIC', sap_code: 'C1', status: 'active' },
+];
+// Cùng mã KH, khác SAP: lịch hẹn cố ý không dùng SAP để chọn nên vẫn ambiguous.
+const duplicateCodeCustomers = [
+  { id: 8, customer_code: 'HQC_TEST', sap_code: 'C8', status: 'active' },
+  { id: 9, customer_code: 'HQC_TEST', sap_code: 'C9', status: 'active' },
 ];
 const appointment = (o = {}) => ({
   appointment_id: 6,
@@ -102,26 +107,26 @@ await test('deleted users cannot receive new evidence', () =>
     ]).userId,
     null,
   ));
-await test('SAP disambiguates identical customer codes', () =>
+await test('customer matches by code alone, case-insensitive', () =>
   assert.equal(
-    policy.resolveAppointmentCustomer('hqc_test', 'c8', customers).customerId,
+    policy.resolveAppointmentCustomer('hqc_test', customers).customerId,
     8,
   ));
-await test('missing SAP with duplicate codes is ambiguous', () =>
+await test('SAP of the catalog row does not block a code match', () =>
   assert.equal(
-    policy.resolveAppointmentCustomer('HQC_TEST', null, customers).status,
+    policy.resolveAppointmentCustomer('HQS_Q08_SM_ATIC', customers).customerId,
+    10,
+  ));
+await test('duplicate customer codes are still ambiguous', () =>
+  assert.equal(
+    policy.resolveAppointmentCustomer('HQC_TEST', duplicateCodeCustomers)
+      .status,
     'ambiguous_customer',
   ));
-await test('wrong SAP never falls back to customer code', () =>
+await test('customer code absent from the catalog is unmatched', () =>
   assert.equal(
-    policy.resolveAppointmentCustomer('HQC_TEST', 'C999', customers).customerId,
-    null,
-  ));
-await test('unique customer can be matched without SAP', () =>
-  assert.equal(
-    policy.resolveAppointmentCustomer('HQC_TEST', null, customers.slice(0, 1))
-      .customerId,
-    8,
+    policy.resolveAppointmentCustomer('HQC_NOT_IN_CATALOG', customers).status,
+    'unmatched_customer',
   ));
 await test('invalid calendar day is rejected', () =>
   assert.throws(() => policy.providerTime('2026-02-30 09:00:00', true)));
@@ -199,7 +204,6 @@ await test('name-extracted code matches exactly one catalog customer', () =>
   assert.deepEqual(
     policy.resolveAppointmentCustomerFromName(
       'HQS_Q08_SM_ATIC',
-      null,
       fallbackCustomers,
     ),
     { customerId: 20, status: 'matched', code: 'HQS_Q08_SM_ATIC' },
@@ -208,7 +212,6 @@ await test('lowercase name still matches after normalization', () =>
   assert.equal(
     policy.resolveAppointmentCustomerFromName(
       'hqs_q08_sm_atic',
-      null,
       fallbackCustomers,
     ).customerId,
     20,
@@ -217,34 +220,14 @@ await test('dot/diacritic name matches relaxed catalog code', () =>
   assert.equal(
     policy.resolveAppointmentCustomerFromName(
       'HQC_TPH_SM_GOLDENSTAR-A.Thành-',
-      null,
       fallbackCustomers,
     ).customerId,
     21,
   ));
-await test('provider SAP constraint applies to name-derived codes too', () => {
-  assert.equal(
-    policy.resolveAppointmentCustomerFromName(
-      'HQS_Q08_SM_ATIC',
-      'C1',
-      fallbackCustomers,
-    ).customerId,
-    20,
-  );
-  assert.equal(
-    policy.resolveAppointmentCustomerFromName(
-      'HQS_Q08_SM_ATIC',
-      'C9',
-      fallbackCustomers,
-    ).status,
-    'unmatched_customer',
-  );
-});
-await test('duplicate catalog code without SAP stays ambiguous', () =>
+await test('duplicate catalog code stays ambiguous', () =>
   assert.equal(
     policy.resolveAppointmentCustomerFromName(
       'HQS_Q08_SM_DUP',
-      null,
       fallbackCustomers,
     ).status,
     'ambiguous_customer',
@@ -253,7 +236,6 @@ await test('deleted customers are never matched by the name fallback', () =>
   assert.equal(
     policy.resolveAppointmentCustomerFromName(
       'HQS_Q08_SM_GONE',
-      null,
       fallbackCustomers,
     ).status,
     'unmatched_customer',
@@ -262,7 +244,6 @@ await test('code absent from catalog is still returned for visibility', () =>
   assert.deepEqual(
     policy.resolveAppointmentCustomerFromName(
       'HQS_Q08_GP_GIAPHPVIET-',
-      null,
       fallbackCustomers,
     ),
     {
@@ -337,6 +318,18 @@ await test('repeat sync is idempotent', async () => {
   await service.sync();
   assert.equal(stored.length, 1);
   assert.equal(stored[0].id, 1);
+});
+await test('provider SAP mismatch still matches by customer code', async () => {
+  reportValue = report(
+    appointment({
+      customer: { code: 'HQC_TEST', erp_cc: 'C999' },
+      updated_at: '2026-11-10 10:30:00',
+    }),
+  );
+  await service.sync();
+  assert.equal(stored[0].customer_id, 8);
+  assert.equal(stored[0].mapping_status, 'matched');
+  assert.equal(stored[0].sap_code, 'C999');
 });
 await test('completed with distance alert still qualifies', () =>
   assert.equal(service.dto(stored[0]).qualifiesAsVisit, true));
@@ -630,7 +623,7 @@ await test('provider null customer code is valid data, not a broken response', (
     1,
   );
   assert.equal(
-    policy.resolveAppointmentCustomer(null, null, customers).status,
+    policy.resolveAppointmentCustomer(null, customers).status,
     'unmatched_customer',
   );
 });

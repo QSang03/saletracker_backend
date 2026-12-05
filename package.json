@@ -20,6 +20,7 @@
     "test:nkm-fiscal": "node scripts/test-nkm-fiscal.mjs",
     "test:customer-kpi-scoring": "node scripts/test-customer-kpi-scoring.mjs",
     "test:customer-appointments": "node scripts/test-customer-appointments.mjs",
+    "backfill:appointment-customers": "node scripts/backfill-appointment-customers.mjs",
     "test:kpi-report-filter": "ts-node --transpile-only -r tsconfig-paths/register scripts/test-kpi-report-filter.ts",
     "test:kpi-coverage": "ts-node --transpile-only -r tsconfig-paths/register scripts/test-kpi-coverage.ts",
     "test:warranty-import": "ts-node --transpile-only -r tsconfig-paths/register scripts/test-warranty-import.ts",

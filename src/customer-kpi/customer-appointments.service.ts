@@ -145,9 +145,10 @@ export class CustomerAppointmentsService implements OnModuleInit {
         // bỏ trống customer.code (lỗi tạm của nguồn). Lần sync sau nguồn sửa
         // mã thì toàn bộ dòng được ghi đè lại theo API.
         const providerCode = normAppointmentCode(a.customer.code);
+        // Lịch hẹn chỉ khớp theo MÃ KH; SAP trên lịch thường lệch danh mục nên
+        // không tham gia điều kiện khớp (vẫn lưu sap_code để hiển thị).
         let mappedCustomer = resolveAppointmentCustomer(
           a.customer.code,
-          a.customer.erp_cc,
           customers,
         );
         let customerCode = providerCode;
@@ -155,7 +156,6 @@ export class CustomerAppointmentsService implements OnModuleInit {
         if (!providerCode) {
           const fallback = resolveAppointmentCustomerFromName(
             a.customer.name,
-            a.customer.erp_cc,
             customers,
           );
           if (fallback.code) {

@@ -81,19 +81,22 @@ export function resolveAppointmentSale(
   return { userId: Number(candidates[0].id), status: 'matched' };
 }
 
-export function resolveAppointmentCustomer(
-  code: unknown,
-  sap: unknown,
-  customers: any[],
-) {
+/**
+ * Khớp khách cho lịch hẹn CHỈ theo mã KH — cố ý bỏ qua mã SAP.
+ *
+ * Vì sao: SAP trên lịch hẹn do nguồn gửi lên thường lệch với danh mục (ví dụ
+ * lịch ghi C00254 nhưng khách cùng mã đang là C00253) và từng làm lịch hoàn
+ * thành bị bỏ sót khỏi KPI. Quy tắc riêng cho lịch hẹn: trùng mã KH là khớp;
+ * mã SAP chỉ còn để hiển thị/đối chiếu. Nếu danh mục có nhiều dòng cùng mã
+ * (khác SAP) thì vẫn ambiguous vì không thể xác định đúng khách.
+ */
+export function resolveAppointmentCustomer(code: unknown, customers: any[]) {
   if (!normAppointmentCode(code))
     return { customerId: null, status: 'unmatched_customer' };
   const candidates = customers.filter(
     (c) =>
       c.status !== 'deleted' &&
-      normAppointmentCode(c.customer_code) === normAppointmentCode(code) &&
-      (!normAppointmentCode(sap) ||
-        normAppointmentCode(c.sap_code) === normAppointmentCode(sap)),
+      normAppointmentCode(c.customer_code) === normAppointmentCode(code),
   );
   return candidates.length === 1
     ? { customerId: Number(candidates[0].id), status: 'matched' }
@@ -151,20 +154,18 @@ export function deriveCustomerCodeCandidates(name: unknown): string[] {
  * So khớp khách theo mã trích từ customer.name. Trả thêm `code` để sync lưu
  * vào customer_code (nguồn được đánh dấu customer_code_source='name_regex').
  * API trả code đầy đủ thì không bao giờ gọi hàm này — đường API luôn ưu tiên.
+ * Giống đường API, fallback này chỉ so mã KH và bỏ qua SAP.
  */
 export function resolveAppointmentCustomerFromName(
   name: unknown,
-  sap: unknown,
   customers: any[],
 ) {
   const candidates = deriveCustomerCodeCandidates(name);
-  const sapCode = normAppointmentCode(sap);
   for (const candidate of candidates) {
     const matches = customers.filter(
       (c) =>
         c.status !== 'deleted' &&
-        relaxCustomerCode(c.customer_code) === candidate &&
-        (!sapCode || normAppointmentCode(c.sap_code) === sapCode),
+        relaxCustomerCode(c.customer_code) === candidate,
     );
     if (!matches.length) continue;
     return matches.length === 1
