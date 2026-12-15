@@ -229,6 +229,54 @@ export class KpiSlaService {
   }
 
   /**
+   * Sự kiện thu hồi tin nhắn Zalo (`content_type=SYSTEM`,
+   * `content.action=undo_message`) — trả về id tin gốc mà nó trỏ tới.
+   *
+   * Không phải tin nhắn thật: modal SLA phải bỏ qua bản ghi này và đánh dấu
+   * tin gốc bị thu hồi thay vì hiển thị thành bubble "(Tin nhắn trống)".
+   */
+  private parseUndoMessageTargets(message: any): {
+    globalIds: string[];
+    clientIds: string[];
+  } | null {
+    if (String(message?.content_type ?? '').toUpperCase() !== 'SYSTEM') {
+      return null;
+    }
+    const raw = typeof message?.content === 'string' ? message.content.trim() : '';
+    if (!raw.startsWith('{')) return null;
+    let data: any;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    if (!data || typeof data !== 'object') return null;
+    const action = data.action ?? data.systemAction;
+    if (action !== 'undo_message' && action !== 'chat.undo') return null;
+
+    let original = data.originalContent ?? data.actionData ?? {};
+    if (typeof original === 'string') {
+      try {
+        original = JSON.parse(original);
+      } catch {
+        original = {};
+      }
+    }
+    if (!original || typeof original !== 'object') original = {};
+    const normalize = (value: unknown): string | null => {
+      if (value === null || value === undefined) return null;
+      const text = String(value).trim();
+      return text && text !== '0' && text !== 'null' ? text : null;
+    };
+    const globalId = normalize(original.globalMsgId ?? original.deletedMessageId);
+    const clientId = normalize(original.cliMsgId);
+    return {
+      globalIds: globalId ? [globalId] : [],
+      clientIds: clientId ? [clientId] : [],
+    };
+  }
+
+  /**
    * Tin nhắn Zalo lưu `content` dạng JSON (`{"text": ...}`, media có
    * `caption`/`title`). Chỉ trả phần chữ để FE hiển thị, không trả JSON thô.
    */
@@ -382,39 +430,77 @@ export class KpiSlaService {
       sortOrder: 'asc',
     });
 
-    const messages = items.map((message) => {
-      const timestamp = message?.timestamp ?? null;
-      const at = timestamp ? new Date(timestamp).getTime() : NaN;
-      const phase =
-        !Number.isFinite(at) || !Number.isFinite(deadline)
-          ? 'unknown'
-          : at < inbound
-            ? 'before'
-            : at <= deadline
-              ? 'in_window'
-              : 'after_deadline';
-      return {
-        id: message?.id ?? null,
-        content: this.normalizeMessageContent(message?.content),
-        content_type: message?.content_type ?? 'TEXT',
-        timestamp,
-        is_outgoing: !!message?.is_outgoing,
-        sender_name: message?.sender?.name ?? null,
-        /** before = trước tin khách; in_window = trong 2h; after_deadline = sau hạn. */
-        phase,
-        is_first_inbound:
-          String(message?.id ?? '') === String(row.first_inbound_message_id),
-        is_late_reply: false as boolean,
-        delay_minutes: null as number | null,
-      };
-    });
+    // Sự kiện thu hồi (SYSTEM undo_message) trỏ tới globalMsgId/cliMsgId của
+    // tin gốc. Tin gốc vẫn còn trong zalo_messages nên modal phải biết để
+    // không hiển thị/đếm nó như tin thật.
+    const undoGlobalIds = new Set<string>();
+    const undoCliIds = new Set<string>();
+    const undoRowIds = new Set<string>();
+    for (const item of items) {
+      const targets = this.parseUndoMessageTargets(item);
+      if (!targets) continue;
+      if (item?.id != null) undoRowIds.add(String(item.id));
+      targets.globalIds.forEach((id) => undoGlobalIds.add(id));
+      targets.clientIds.forEach((id) => undoCliIds.add(id));
+    }
+    const isRecalledMessage = (message: any): boolean => {
+      const zaloId =
+        message?.zalo_message_id != null
+          ? String(message.zalo_message_id).trim()
+          : '';
+      if (zaloId && undoGlobalIds.has(zaloId)) return true;
+      const clientId =
+        message?.client_message_id != null
+          ? String(message.client_message_id).trim()
+          : '';
+      return !!clientId && undoCliIds.has(clientId);
+    };
+
+    const messages = items
+      // Bản ghi SYSTEM (undo_message/actionlist...) là sự kiện hệ thống,
+      // không phải tin nhắn và scanner SLA cũng bỏ qua chúng.
+      .filter((message) => {
+        if (String(message?.content_type ?? '').toUpperCase() === 'SYSTEM') {
+          return false;
+        }
+        return !undoRowIds.has(String(message?.id ?? ''));
+      })
+      .map((message) => {
+        const timestamp = message?.timestamp ?? null;
+        const at = timestamp ? new Date(timestamp).getTime() : NaN;
+        const phase =
+          !Number.isFinite(at) || !Number.isFinite(deadline)
+            ? 'unknown'
+            : at < inbound
+              ? 'before'
+              : at <= deadline
+                ? 'in_window'
+                : 'after_deadline';
+        return {
+          id: message?.id ?? null,
+          content: this.normalizeMessageContent(message?.content),
+          content_type: message?.content_type ?? 'TEXT',
+          timestamp,
+          is_outgoing: !!message?.is_outgoing,
+          sender_name: message?.sender?.name ?? null,
+          /** before = trước tin khách; in_window = trong 2h; after_deadline = sau hạn. */
+          phase,
+          is_first_inbound:
+            String(message?.id ?? '') === String(row.first_inbound_message_id),
+          is_recalled: isRecalledMessage(message),
+          is_late_reply: false as boolean,
+          delay_minutes: null as number | null,
+        };
+      });
 
     let lateReply: any = null;
     let lateMessageId: any = null;
     if (Number.isFinite(deadline)) {
       const late = messages.find(
         (message) =>
-          message.is_outgoing && message.phase === 'after_deadline',
+          message.is_outgoing &&
+          message.phase === 'after_deadline' &&
+          !message.is_recalled,
       );
       if (late) {
         const at = new Date(late.timestamp).getTime();
@@ -458,11 +544,12 @@ export class KpiSlaService {
       providerTotalCount: totalCount,
       omittedAfterDeadlineCount: Math.max(
         0,
-        afterDeadline.length - (lateMessage ? 1 : 0),
+        afterDeadline.filter((message) => !message.is_recalled).length -
+          (lateMessage ? 1 : 0),
       ),
       lateReply,
       windowMessageCount: messages.filter(
-        (message) => message.phase === 'in_window',
+        (message) => message.phase === 'in_window' && !message.is_recalled,
       ).length,
       messages: timeline,
     };
