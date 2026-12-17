@@ -8,13 +8,15 @@ import { isIP } from 'node:net';
 import { DataSource } from 'typeorm';
 import { DepartmentService } from '../departments/department.service';
 import {
-  applySignal, initialState, loginFailures, MONITOR_TIME_ZONE, nextDueMessage, REMINDER_MS,
+  applySignal, canCheckNuc, initialState, loginFailures, MONITOR_TIME_ZONE, nextDueMessage,
+  parseWorkingHours, REMINDER_MS,
   type LoginOutcome, type Signal,
 } from './monitor-state';
 import { NucMonitor } from './nuc-monitor.entity';
 import { groupDepartmentsByNuc, type RegisteredNuc } from './nuc-roster';
 
-const PROBE_INTERVAL_MS = 60_000;
+const PROBE_INTERVAL_MS = 5 * 60_000;
+const ROSTER_RETRY_INTERVAL_MS = 60_000;
 const ROSTER_REFRESH_INTERVAL_MS = 15 * 60_000;
 
 @Injectable()
@@ -23,6 +25,7 @@ export class NucMonitorService implements OnModuleInit {
   private machines = new Map<string, RegisteredNuc>();
   private readonly signalTokenHashes = new Map<string, Buffer>();
   private enabled = false;
+  private workingHours = parseWorkingHours();
   private telegramToken?: string;
   private telegramChat?: string;
   private ticking = false;
@@ -32,11 +35,15 @@ export class NucMonitorService implements OnModuleInit {
   onModuleInit() {
     if (process.env.ZALO_NUC_MONITOR_ENABLED !== 'true') return;
     try {
+      this.workingHours = parseWorkingHours(
+        process.env.ZALO_NUC_WORK_START,
+        process.env.ZALO_NUC_WORK_END,
+      );
       this.configureTelegram();
       this.configureLegacySignalTokens();
       this.enabled = true;
     } catch {
-      this.logger.error('Không bật được giám sát NUC: kiểm tra cấu hình Telegram');
+      this.logger.error('Không bật được giám sát NUC: kiểm tra ZALO_NUC_WORK_START/END và cấu hình Telegram');
     }
   }
 
@@ -119,7 +126,7 @@ export class NucMonitorService implements OnModuleInit {
         where: { id }, lock: { mode: 'pessimistic_write' },
       });
       const now = Date.now();
-      applySignal(record.state, signal, now);
+      applySignal(record.state, signal, now, this.workingHours);
       if (machine) await this.deliver(id, machine, record.state, now);
       await repository.save(record);
     });
@@ -132,11 +139,10 @@ export class NucMonitorService implements OnModuleInit {
         signal: AbortSignal.timeout(2_000),
       });
       await response.body?.cancel();
-      if (response.status === 200) return { kind: 'heartbeat', loginHealthy: true };
+      return { kind: 'health-probe', healthy: response.status === 200 };
     } catch {
-      // An unsuccessful LAN check must not refresh the last healthy time.
+      return { kind: 'health-probe', healthy: false };
     }
-    return { kind: 'tick' };
   }
 
   @Interval(5_000)
@@ -154,12 +160,14 @@ export class NucMonitorService implements OnModuleInit {
         } catch {
           // Don't poll or send against an outdated roster after a failed refresh.
           this.machines.clear();
-          this.nextRosterRefreshAt = now + PROBE_INTERVAL_MS;
+          this.nextRosterRefreshAt = now + ROSTER_RETRY_INTERVAL_MS;
           this.logger.error('Không đọc được danh sách NUC từ bảng phòng ban');
           return;
         }
       }
-      const probeDue = rosterRefreshDue || now >= this.nextProbeAt;
+      const inCheckWindow = canCheckNuc(now, this.workingHours);
+      if (!inCheckWindow) this.nextProbeAt = 0;
+      const probeDue = inCheckWindow && this.machines.size > 0 && now >= this.nextProbeAt;
       if (probeDue) this.nextProbeAt = now + PROBE_INTERVAL_MS;
       await Promise.all([...this.machines].map(async ([id, machine]) => {
         try {
@@ -178,7 +186,7 @@ export class NucMonitorService implements OnModuleInit {
 
   private async deliver(id: string, machine: RegisteredNuc, state: NucMonitor['state'], now: number) {
     if (!this.telegramToken || !this.telegramChat) return;
-    const kind = nextDueMessage(state, now);
+    const kind = nextDueMessage(state, now, this.workingHours);
     if (!kind) return;
     const pending = state.pending[kind]!;
     const time = new Date(now).toLocaleString('vi-VN', { timeZone: MONITOR_TIME_ZONE });

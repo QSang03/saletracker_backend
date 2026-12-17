@@ -13,6 +13,7 @@ export const loginFailures = {
 export type LoginOutcome = keyof typeof loginFailures | 'success';
 export type Signal =
   | { kind: 'heartbeat'; loginHealthy: boolean; ip?: string | null }
+  | { kind: 'health-probe'; healthy: boolean }
   | { kind: 'login'; outcome: LoginOutcome; attemptAt: number }
   | { kind: 'ip'; ip: string | null }
   | { kind: 'tick' };
@@ -27,6 +28,7 @@ export interface PendingMessage {
 export interface MonitorState {
   offline: boolean;
   lastSeenAt: number;
+  usesHealthProbes?: boolean;
   unhealthyChecks: number;
   serviceUnavailable: boolean;
   loginFailure?: keyof typeof loginFailures;
@@ -38,8 +40,34 @@ export interface MonitorState {
 }
 
 export const MONITOR_TIME_ZONE = 'Asia/Ho_Chi_Minh';
-const WORK_START_MINUTES = 7 * 60 + 45;
-const WORK_END_MINUTES = 19 * 60 + 15;
+const MINUTES_PER_DAY = 24 * 60;
+const STARTUP_GRACE_MINUTES = OFFLINE_MS / 60_000;
+
+interface WorkingHours {
+  startMinutes: number;
+  durationMinutes: number;
+}
+
+function parseClock(value: string): number {
+  const clock = value.trim();
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(clock)) {
+    throw new Error('Giờ giám sát NUC phải theo định dạng HH:mm (00:00–23:59)');
+  }
+  const [hour, minute] = clock.split(':').map(Number);
+  return hour * 60 + minute;
+}
+
+export function parseWorkingHours(start = '07:45', end = '19:15'): WorkingHours {
+  const startMinutes = parseClock(start);
+  const endMinutes = parseClock(end);
+  const durationMinutes = (endMinutes - startMinutes + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  if (durationMinutes <= STARTUP_GRACE_MINUTES) {
+    throw new Error('Khung giờ giám sát NUC phải dài hơn 3 phút khởi động');
+  }
+  return { startMinutes, durationMinutes };
+}
+
+const DEFAULT_WORKING_HOURS = parseWorkingHours();
 const workClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: MONITOR_TIME_ZONE,
   hour: '2-digit',
@@ -52,9 +80,18 @@ function localMinuteOfDay(now: number): number {
   return hour * 60 + minute;
 }
 
-export function nextDueMessage(state: MonitorState, now: number): MessageKind | undefined {
-  const localMinutes = localMinuteOfDay(now);
-  const inWorkingHours = localMinutes >= WORK_START_MINUTES && localMinutes < WORK_END_MINUTES;
+function minutesSinceOpening(now: number, hours: WorkingHours): number {
+  return (localMinuteOfDay(now) - hours.startMinutes + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+}
+
+export function canCheckNuc(now: number, hours = DEFAULT_WORKING_HOURS): boolean {
+  // The NUC is shut down by schedule. Give it time to boot at opening.
+  const elapsed = minutesSinceOpening(now, hours);
+  return elapsed >= STARTUP_GRACE_MINUTES && elapsed < hours.durationMinutes;
+}
+
+export function nextDueMessage(state: MonitorState, now: number, hours = DEFAULT_WORKING_HOURS): MessageKind | undefined {
+  const inWorkingHours = minutesSinceOpening(now, hours) < hours.durationMinutes;
 
   const messageKinds: MessageKind[] = ['recovery', 'incident', 'ip'];
   for (const kind of messageKinds) {
@@ -94,7 +131,7 @@ const recoveryText = {
 } as const;
 const issueKeys = ['offline', 'service', 'login'] as const;
 
-export function applySignal(state: MonitorState, signal: Signal, now: number) {
+export function applySignal(state: MonitorState, signal: Signal, now: number, hours = DEFAULT_WORKING_HOURS) {
   const before = activeIssues(state);
   if (signal.kind === 'heartbeat') {
     state.lastSeenAt = now;
@@ -102,6 +139,11 @@ export function applySignal(state: MonitorState, signal: Signal, now: number) {
       ? 0
       : Math.min(2, state.unhealthyChecks + 1);
     state.serviceUnavailable = state.unhealthyChecks === 2;
+  } else if (signal.kind === 'health-probe') {
+    state.usesHealthProbes = true;
+    state.unhealthyChecks = 0;
+    state.serviceUnavailable = false;
+    if (signal.healthy) state.lastSeenAt = now;
   }
   const ip = 'ip' in signal ? signal.ip : undefined;
   if (ip !== undefined) {
@@ -121,13 +163,16 @@ export function applySignal(state: MonitorState, signal: Signal, now: number) {
     }
   }
 
-  // The NUC is scheduled to be off overnight. Allow one heartbeat timeout
-  // from the start of business hours before treating a missing NUC as offline.
-  const localMinutes = localMinuteOfDay(now);
-  const pastStartupGrace = localMinutes >= WORK_START_MINUTES + OFFLINE_MS / 60_000;
   const heartbeatExpired = now - state.lastSeenAt >= OFFLINE_MS;
-  state.offline = heartbeatExpired && pastStartupGrace && localMinutes < WORK_END_MINUTES;
-  if (heartbeatExpired) delete state.ipCandidate;
+  if (!canCheckNuc(now, hours)) {
+    state.offline = false;
+  } else if (signal.kind === 'health-probe') {
+    // A polled NUC is offline only when an actual check fails, not between checks.
+    state.offline = !signal.healthy;
+  } else if (!state.usesHealthProbes) {
+    state.offline = heartbeatExpired;
+  }
+  if (state.offline || (!state.usesHealthProbes && heartbeatExpired)) delete state.ipCandidate;
 
   // An older attempt must not reopen a fault after a newer verified login.
   if (signal.kind === 'login' && (
@@ -143,7 +188,9 @@ export function applySignal(state: MonitorState, signal: Signal, now: number) {
   const after = issueKeys.flatMap((key) => current[key] ?? []);
   const opened = issueKeys.filter((key) => current[key] && !before[key]);
   const cleared = issueKeys.filter((key) => before[key] && !current[key]);
-  const recovered = cleared.filter((key) => key !== 'offline' || signal.kind === 'heartbeat');
+  const hasConnection = signal.kind === 'heartbeat' ||
+    (signal.kind === 'health-probe' && signal.healthy);
+  const recovered = cleared.filter((key) => key !== 'offline' || hasConnection);
   if (recovered.length) {
     state.pending.recovery = {
       text: `Đã khôi phục: ${recovered.map((key) => recoveryText[key]).join('; ')}. ${after.length ? `Còn lỗi: ${after.join('; ')}.` : ''}`.trim(),
