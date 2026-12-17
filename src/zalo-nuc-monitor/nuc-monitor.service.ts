@@ -6,69 +6,43 @@ import { Interval } from '@nestjs/schedule';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { DataSource } from 'typeorm';
+import { DepartmentService } from '../departments/department.service';
 import {
   applySignal, initialState, loginFailures, MONITOR_TIME_ZONE, nextDueMessage, REMINDER_MS,
   type LoginOutcome, type Signal,
 } from './monitor-state';
 import { NucMonitor } from './nuc-monitor.entity';
-
-interface RegisteredNuc {
-  department: string;
-  tokenHash: Buffer;
-  healthHost?: string;
-}
+import { groupDepartmentsByNuc, type RegisteredNuc } from './nuc-roster';
 
 const PROBE_INTERVAL_MS = 60_000;
+const ROSTER_REFRESH_INTERVAL_MS = 15 * 60_000;
 
 @Injectable()
 export class NucMonitorService implements OnModuleInit {
   private readonly logger = new Logger(NucMonitorService.name);
-  private readonly machines = new Map<string, RegisteredNuc>();
+  private machines = new Map<string, RegisteredNuc>();
+  private readonly signalTokenHashes = new Map<string, Buffer>();
+  private enabled = false;
   private telegramToken?: string;
   private telegramChat?: string;
   private ticking = false;
   private nextProbeAt = 0;
+  private nextRosterRefreshAt = 0;
 
   onModuleInit() {
     if (process.env.ZALO_NUC_MONITOR_ENABLED !== 'true') return;
     try {
-      this.configure();
+      this.configureTelegram();
+      this.configureLegacySignalTokens();
+      this.enabled = true;
     } catch {
-      this.machines.clear();
-      this.logger.error('Không bật được giám sát NUC: kiểm tra cấu hình danh sách máy và Telegram');
+      this.logger.error('Không bật được giám sát NUC: kiểm tra cấu hình Telegram');
     }
   }
 
-  private configure() {
-    const configured: unknown = JSON.parse(process.env.ZALO_NUC_MACHINES || '{}');
-    if (!configured || typeof configured !== 'object' || Array.isArray(configured)) {
-      throw new Error('ZALO_NUC_MACHINES must be an object keyed by machine ID');
-    }
-    const ids = new Set<string>();
-    for (const [id, machine] of Object.entries(configured)) {
-      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !machine ||
-          typeof machine.department !== 'string' || !machine.department.trim() ||
-          machine.department.length > 100 ||
-          typeof machine.tokenSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(machine.tokenSha256)) {
-        throw new Error('Invalid ZALO_NUC_MACHINES entry');
-      }
-      if (ids.has(id.toLowerCase())) throw new Error('Duplicate NUC ID (case-insensitive)');
-      ids.add(id.toLowerCase());
-      const healthHost: unknown = machine.healthHost;
-      if (healthHost !== undefined && (
-        typeof healthHost !== 'string' || isIP(healthHost) !== 4 || !healthHost.startsWith('192.168.117.')
-      )) {
-        throw new Error('NUC healthHost must be an IPv4 address on the NUC LAN');
-      }
-      this.machines.set(id, {
-        department: machine.department.trim(),
-        tokenHash: Buffer.from(machine.tokenSha256, 'hex'),
-        healthHost,
-      });
-    }
+  private configureTelegram() {
     this.telegramToken = process.env.ZALO_NUC_TELEGRAM_BOT_TOKEN;
     this.telegramChat = process.env.ZALO_NUC_TELEGRAM_CHAT_ID;
-    if (!this.machines.size) throw new Error('NUC monitor requires at least one machine');
     if (this.telegramToken || this.telegramChat) {
       if (!this.telegramToken || !/^\d+:[A-Za-z0-9_-]+$/.test(this.telegramToken) ||
           !this.telegramChat || !/^-?\d+$/.test(this.telegramChat)) {
@@ -79,18 +53,37 @@ export class NucMonitorService implements OnModuleInit {
     }
   }
 
-  constructor(private readonly dataSource: DataSource) {}
+  private configureLegacySignalTokens() {
+    // Optional backward compatibility. This env var never selects poll targets.
+    try {
+      const configured: Record<string, { tokenSha256?: string }> =
+        JSON.parse(process.env.ZALO_NUC_MACHINES || '{}');
+      for (const [id, machine] of Object.entries(configured)) {
+        const hash = machine?.tokenSha256;
+        if (typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash)) {
+          this.signalTokenHashes.set(id, Buffer.from(hash, 'hex'));
+        }
+      }
+    } catch {
+      this.logger.warn('Bỏ qua cấu hình khóa NUC cũ không hợp lệ; vẫn đọc danh sách NUC từ DB');
+    }
+  }
+
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly departmentService: DepartmentService,
+  ) {}
 
   async receive(id: string, authorization: string | undefined, body: unknown) {
-    const machine = this.machines.get(id);
-    if (!machine) throw new NotFoundException();
+    if (!this.machines.has(id)) throw new NotFoundException();
+    const tokenHash = this.signalTokenHashes.get(id);
     const token = authorization?.match(/^Bearer ([A-Za-z0-9_-]{32,128})$/)?.[1];
-    if (!token || !timingSafeEqual(
+    if (!tokenHash || !token || !timingSafeEqual(
       createHash('sha256').update(token).digest(),
-      machine.tokenHash,
+      tokenHash,
     )) throw new UnauthorizedException();
     const signal = this.parseSignal(body);
-    if (machine.healthHost && signal.kind === 'heartbeat') {
+    if (signal.kind === 'heartbeat') {
       // Central polling is authoritative for availability. Legacy agents may
       // still report public IP without double-counting health checks.
       if (signal.ip !== undefined) await this.update(id, { kind: 'ip', ip: signal.ip });
@@ -148,15 +141,29 @@ export class NucMonitorService implements OnModuleInit {
 
   @Interval(5_000)
   async monitor() {
-    if (this.ticking || !this.machines.size) return;
+    if (this.ticking || !this.enabled) return;
     this.ticking = true;
     const now = Date.now();
-    const probeDue = now >= this.nextProbeAt;
-    if (probeDue) this.nextProbeAt = now + PROBE_INTERVAL_MS;
+    const rosterRefreshDue = now >= this.nextRosterRefreshAt;
     try {
+      if (rosterRefreshDue) {
+        try {
+          const departments = await this.departmentService.findAllActiveWithServerIp();
+          this.machines = groupDepartmentsByNuc(departments);
+          this.nextRosterRefreshAt = now + ROSTER_REFRESH_INTERVAL_MS;
+        } catch {
+          // Don't poll or send against an outdated roster after a failed refresh.
+          this.machines.clear();
+          this.nextRosterRefreshAt = now + PROBE_INTERVAL_MS;
+          this.logger.error('Không đọc được danh sách NUC từ bảng phòng ban');
+          return;
+        }
+      }
+      const probeDue = rosterRefreshDue || now >= this.nextProbeAt;
+      if (probeDue) this.nextProbeAt = now + PROBE_INTERVAL_MS;
       await Promise.all([...this.machines].map(async ([id, machine]) => {
         try {
-          const signal = probeDue && machine.healthHost
+          const signal = probeDue
             ? await this.probeHealth(machine.healthHost)
             : { kind: 'tick' } as const;
           await this.update(id, signal, machine);
