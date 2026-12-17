@@ -51,10 +51,13 @@ import { SaleQuoteModule } from './sale-quotes/sale-quote.module';
 import { SalaryLevelsModule } from './salary_levels/salary_levels.module';
 import { KpiPayrollModule } from './kpi-payroll/kpi-payroll.module';
 
+import { NucMonitorModule } from './zalo-nuc-monitor/nuc-monitor.module';
+
 @Module({
   imports: [
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
+    NucMonitorModule,
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: '.env',
