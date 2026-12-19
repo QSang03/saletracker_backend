@@ -5,6 +5,7 @@ import {
 import { Interval } from '@nestjs/schedule';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { DataSource } from 'typeorm';
 import { DepartmentService } from '../departments/department.service';
 import {
@@ -16,6 +17,8 @@ import { NucMonitor } from './nuc-monitor.entity';
 import { groupDepartmentsByNuc, type RegisteredNuc } from './nuc-roster';
 
 const PROBE_INTERVAL_MS = 5 * 60_000;
+const PROBE_ATTEMPTS = 3;
+const PROBE_RETRY_INTERVAL_MS = 3_000;
 const ROSTER_RETRY_INTERVAL_MS = 60_000;
 const ROSTER_REFRESH_INTERVAL_MS = 15 * 60_000;
 
@@ -126,6 +129,8 @@ export class NucMonitorService implements OnModuleInit {
         where: { id }, lock: { mode: 'pessimistic_write' },
       });
       const now = Date.now();
+      // Older records must not report an outage based on heartbeat age alone.
+      record.state.usesHealthProbes = true;
       applySignal(record.state, signal, now, this.workingHours);
       if (machine) await this.deliver(id, machine, record.state, now);
       await repository.save(record);
@@ -133,15 +138,28 @@ export class NucMonitorService implements OnModuleInit {
   }
 
   private async probeHealth(host: string): Promise<Signal> {
+    for (let attempt = 1; attempt <= PROBE_ATTEMPTS; attempt++) {
+      const startedAt = performance.now();
+      if (await this.checkHealth(host)) {
+        return { kind: 'health-probe', healthy: true };
+      }
+      if (attempt < PROBE_ATTEMPTS) {
+        await delay(PROBE_RETRY_INTERVAL_MS - (performance.now() - startedAt));
+      }
+    }
+    return { kind: 'health-probe', healthy: false };
+  }
+
+  private async checkHealth(host: string): Promise<boolean> {
     try {
       const response = await fetch(`http://${host}:3000/health`, {
         redirect: 'manual',
         signal: AbortSignal.timeout(2_000),
       });
       await response.body?.cancel();
-      return { kind: 'health-probe', healthy: response.status === 200 };
+      return response.status === 200;
     } catch {
-      return { kind: 'health-probe', healthy: false };
+      return false;
     }
   }
 
