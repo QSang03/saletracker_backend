@@ -75,6 +75,15 @@ const workClock = new Intl.DateTimeFormat('en-GB', {
   hourCycle: 'h23',
 });
 
+const workWeekday = new Intl.DateTimeFormat('en-GB', {
+  timeZone: MONITOR_TIME_ZONE,
+  weekday: 'short',
+});
+
+function isSunday(now: number): boolean {
+  return workWeekday.format(now) === 'Sun';
+}
+
 function localMinuteOfDay(now: number): number {
   const [hour, minute] = workClock.format(now).split(':').map(Number);
   return hour * 60 + minute;
@@ -85,13 +94,14 @@ function minutesSinceOpening(now: number, hours: WorkingHours): number {
 }
 
 export function canCheckNuc(now: number, hours = DEFAULT_WORKING_HOURS): boolean {
+  if (isSunday(now)) return false;
   // The NUC is shut down by schedule. Give it time to boot at opening.
   const elapsed = minutesSinceOpening(now, hours);
   return elapsed >= STARTUP_GRACE_MINUTES && elapsed < hours.durationMinutes;
 }
 
 export function nextDueMessage(state: MonitorState, now: number, hours = DEFAULT_WORKING_HOURS): MessageKind | undefined {
-  const inWorkingHours = minutesSinceOpening(now, hours) < hours.durationMinutes;
+  const inWorkingHours = !isSunday(now) && minutesSinceOpening(now, hours) < hours.durationMinutes;
 
   const messageKinds: MessageKind[] = ['recovery', 'incident', 'ip'];
   for (const kind of messageKinds) {

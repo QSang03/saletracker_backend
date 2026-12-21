@@ -139,6 +139,7 @@ export class NucMonitorService implements OnModuleInit {
 
   private async probeHealth(host: string): Promise<Signal> {
     for (let attempt = 1; attempt <= PROBE_ATTEMPTS; attempt++) {
+      if (!canCheckNuc(Date.now(), this.workingHours)) return { kind: 'tick' };
       const startedAt = performance.now();
       if (await this.checkHealth(host)) {
         return { kind: 'health-probe', healthy: true };
@@ -183,10 +184,11 @@ export class NucMonitorService implements OnModuleInit {
           return;
         }
       }
-      const inCheckWindow = canCheckNuc(now, this.workingHours);
+      const probeNow = Date.now();
+      const inCheckWindow = canCheckNuc(probeNow, this.workingHours);
       if (!inCheckWindow) this.nextProbeAt = 0;
-      const probeDue = inCheckWindow && this.machines.size > 0 && now >= this.nextProbeAt;
-      if (probeDue) this.nextProbeAt = now + PROBE_INTERVAL_MS;
+      const probeDue = inCheckWindow && this.machines.size > 0 && probeNow >= this.nextProbeAt;
+      if (probeDue) this.nextProbeAt = probeNow + PROBE_INTERVAL_MS;
       await Promise.all([...this.machines].map(async ([id, machine]) => {
         try {
           const signal = probeDue
