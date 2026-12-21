@@ -7,6 +7,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DataSource } from 'typeorm';
+import { WorkingDaysService } from '../customer-kpi/working-days.service';
 import { DepartmentService } from '../departments/department.service';
 import {
   applySignal, canCheckNuc, initialState, loginFailures, MONITOR_TIME_ZONE, nextDueMessage,
@@ -82,6 +83,7 @@ export class NucMonitorService implements OnModuleInit {
   constructor(
     private readonly dataSource: DataSource,
     private readonly departmentService: DepartmentService,
+    private readonly workingDays: WorkingDaysService,
   ) {}
 
   async receive(id: string, authorization: string | undefined, body: unknown) {
@@ -183,6 +185,12 @@ export class NucMonitorService implements OnModuleInit {
           this.logger.error('Không đọc được danh sách NUC từ bảng phòng ban');
           return;
         }
+      }
+      try {
+        this.workingHours.holidayDates = await this.workingDays.getHolidayDates();
+      } catch {
+        this.logger.error('Không đọc được lịch nghỉ hệ thống; bỏ qua lần giám sát NUC này');
+        return;
       }
       const probeNow = Date.now();
       const inCheckWindow = canCheckNuc(probeNow, this.workingHours);

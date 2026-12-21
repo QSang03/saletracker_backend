@@ -214,6 +214,10 @@ export class WorkingDaysService {
     return count;
   }
 
+  async getHolidayDates(): Promise<ReadonlySet<string>> {
+    return (await this.loadCalendar()).holidays;
+  }
+
   async isWorkingDayFor(date: string): Promise<boolean> {
     const calendar = await this.loadCalendar();
     return this.isWorkingDay(date, calendar);

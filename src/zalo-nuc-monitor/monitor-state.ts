@@ -43,9 +43,10 @@ export const MONITOR_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const MINUTES_PER_DAY = 24 * 60;
 const STARTUP_GRACE_MINUTES = OFFLINE_MS / 60_000;
 
-interface WorkingHours {
+interface MonitorSchedule {
   startMinutes: number;
   durationMinutes: number;
+  holidayDates?: ReadonlySet<string>;
 }
 
 function parseClock(value: string): number {
@@ -57,7 +58,7 @@ function parseClock(value: string): number {
   return hour * 60 + minute;
 }
 
-export function parseWorkingHours(start = '07:45', end = '19:15'): WorkingHours {
+export function parseWorkingHours(start = '07:45', end = '19:15'): MonitorSchedule {
   const startMinutes = parseClock(start);
   const endMinutes = parseClock(end);
   const durationMinutes = (endMinutes - startMinutes + MINUTES_PER_DAY) % MINUTES_PER_DAY;
@@ -80,8 +81,11 @@ const workWeekday = new Intl.DateTimeFormat('en-GB', {
   weekday: 'short',
 });
 
-function isSunday(now: number): boolean {
-  return workWeekday.format(now) === 'Sun';
+const workDate = new Intl.DateTimeFormat('en-CA', { timeZone: MONITOR_TIME_ZONE });
+
+function isRestDay(now: number, schedule: MonitorSchedule): boolean {
+  return workWeekday.format(now) === 'Sun' ||
+    (schedule.holidayDates?.has(workDate.format(now)) ?? false);
 }
 
 function localMinuteOfDay(now: number): number {
@@ -89,19 +93,19 @@ function localMinuteOfDay(now: number): number {
   return hour * 60 + minute;
 }
 
-function minutesSinceOpening(now: number, hours: WorkingHours): number {
+function minutesSinceOpening(now: number, hours: MonitorSchedule): number {
   return (localMinuteOfDay(now) - hours.startMinutes + MINUTES_PER_DAY) % MINUTES_PER_DAY;
 }
 
 export function canCheckNuc(now: number, hours = DEFAULT_WORKING_HOURS): boolean {
-  if (isSunday(now)) return false;
+  if (isRestDay(now, hours)) return false;
   // The NUC is shut down by schedule. Give it time to boot at opening.
   const elapsed = minutesSinceOpening(now, hours);
   return elapsed >= STARTUP_GRACE_MINUTES && elapsed < hours.durationMinutes;
 }
 
 export function nextDueMessage(state: MonitorState, now: number, hours = DEFAULT_WORKING_HOURS): MessageKind | undefined {
-  const inWorkingHours = !isSunday(now) && minutesSinceOpening(now, hours) < hours.durationMinutes;
+  const inWorkingHours = !isRestDay(now, hours) && minutesSinceOpening(now, hours) < hours.durationMinutes;
 
   const messageKinds: MessageKind[] = ['recovery', 'incident', 'ip'];
   for (const kind of messageKinds) {

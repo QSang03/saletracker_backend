@@ -178,5 +178,6 @@ import { SalaryLevelsModule } from '../salary_levels/salary_levels.module';
     KpiCustomerInteractionService,
     KpiVisitCoverageService,
   ],
+  exports: [WorkingDaysService],
 })
 export class CustomerKpiModule {}
