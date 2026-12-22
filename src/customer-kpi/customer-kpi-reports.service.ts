@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -33,7 +34,8 @@ import {
   KpiVisitTargetType,
 } from './kpi-visit-target.entity';
 import { CustomersService } from './customers.service';
-import { KpiScopeService } from './kpi-scope.service';
+import { KpiScopeService, KpiUser } from './kpi-scope.service';
+import type { KpiExportQueryDto } from './dto/kpi-report-query.dto';
 import { KpiSlaService } from './kpi-sla.service';
 import {
   CustomerInteractionInfo,
@@ -2203,7 +2205,7 @@ export class CustomerKpiReportsService {
     to: string,
     user: any,
     quarter: FiscalQuarter | null,
-    options: { loadDebt?: boolean } = {},
+    options: { loadDebt?: boolean; department?: string } = {},
   ) {
     const userIds = await this.scopeUserIds(user);
     const definitions = await this.loadDefinitions();
@@ -2220,7 +2222,24 @@ export class CustomerKpiReportsService {
       this.assertSaleInScope(saleId, userIds);
     }
     const lookbackFrom = this.shiftDate(from, -SUGGESTION_LOOKBACK_DAYS);
-    const assignments = await this.loadAssignments(userIds, saleId);
+    let assignments = await this.loadAssignments(userIds, saleId);
+    const saleInfos = await this.loadSaleInfos([
+      ...new Set(assignments.map((row) => row.saleId)),
+    ]);
+    // Nhóm xuất Excel dùng phòng ban chính của Sale, giống bảng phân phối.
+    if (options.department !== undefined) {
+      assignments = assignments.filter(
+        (row) => saleInfos.get(row.saleId)?.departments[0]?.slug === options.department,
+      );
+      if (assignments.length === 0) {
+        return {
+          scored: new Map<number, never>(),
+          definitions,
+          debtBalances: new Map<number, number | null>(),
+          lastOutboundByAssignment: new Map<number, string | null>(),
+        };
+      }
+    }
     const saleIds = assignments.map((row) => row.saleId);
     const activity = await this.loadActivity(
       assignments.map((row) => row.assignmentId),
@@ -2237,7 +2256,6 @@ export class CustomerKpiReportsService {
     const criterionKeys = definitions.map((definition) => definition.key);
     const targets = await this.loadTargets(saleIds, criterionKeys, months);
     const overrides = await this.loadOverrides(saleIds, criterionKeys, months);
-    const saleInfos = await this.loadSaleInfos([...new Set(saleIds)]);
     // Chỉ nạp công nợ khi có tiêu chí dùng metric debt_balance hoặc khi người
     // dùng lọc/sắp xếp theo công nợ — tránh 1 query thừa cho mọi lần tải
     const debtBalances =
@@ -3618,26 +3636,43 @@ export class CustomerKpiReportsService {
 
   // ------------------------------------------------------------- export
 
-  async exportReport(saleId: number | undefined, query: any, user: any) {
+  async exportReport(query: KpiExportQueryDto, user: KpiUser) {
+    const { saleId, department } = query;
+    if (department !== undefined && (!department.trim() || saleId !== undefined)) {
+      throw new BadRequestException('Chỉ chọn một Sale hoặc một nhóm để xuất');
+    }
+    const scopedExport = saleId !== undefined || department !== undefined;
     const window = this.resolveWindow(query);
-    // Dùng pipeline chung một lần duy nhất — export KHÔNG truyền saleId vẫn
-    // được (toàn công ty) vì sheet CHI TIET được dựng từ dữ liệu đã chấm,
-    // không đi qua by-sale (nơi bắt buộc saleId để giới hạn payload)
-    const { scored } = await this.buildScoredFor(
+    const { scored, definitions } = await this.buildScoredFor(
       saleId,
       window.from,
       window.to,
       user,
       window.quarter,
+      { department },
     );
     const saleRows = [...scored.entries()].sort((a, b) => a[0] - b[0]);
-    // Export chứa doanh số/thưởng: chỉ cho phép khi toàn bộ phạm vi là chính
-    // người xuất (sale tự xuất báo cáo của mình). Manager/admin/pm/view → 403.
-    if (saleRows.some(([saleId]) => !this.kpiScope.isSelf(user, saleId))) {
-      throw new ForbiddenException(
-        'Chỉ được xuất báo cáo KPI cho chính mình — dữ liệu doanh số của sale khác được bảo mật',
-      );
+    if (scopedExport && saleRows.length === 0) {
+      throw new NotFoundException('Không có dữ liệu KPI trong phạm vi đã chọn');
     }
+    const hasOtherSales = saleRows.some(([id]) => !this.kpiScope.isSelf(user, id));
+    if (!scopedExport && hasOtherSales) {
+      throw new ForbiddenException('Hãy chọn một Sale hoặc một nhóm để xuất báo cáo');
+    }
+
+    const percent = hasOtherSales && (await this.revenueView.getMode()) === 'percent';
+    const moneyCriteria = new Set<string>(
+      definitions
+        .filter(({ metric }) => REVENUE_METRICS.includes(metric) || metric === 'debt_balance')
+        .map(({ key }) => key),
+    );
+    const rows = saleRows.map(([id, data]) => ({
+      saleId: id,
+      data,
+      departments: data.departments,
+      revenue: this.saleRevenueRow(data),
+      hideMoney: percent && !this.kpiScope.isSelf(user, id),
+    }));
     const { from, to } = window;
 
     const wb = new ExcelJS.Workbook();
@@ -3650,10 +3685,10 @@ export class CustomerKpiReportsService {
     ]);
     summary.addRow([]);
     summary.addRow(['Sale', ...criteriaNames]);
-    for (const [, data] of saleRows) {
+    for (const { data, hideMoney } of rows) {
       summary.addRow([
         data.saleName,
-        ...data.criteria.map((c) => this.criterionCell(c)),
+        ...data.criteria.map((c) => this.criterionCell(c, hideMoney, moneyCriteria.has(c.key))),
       ]);
     }
 
@@ -3677,7 +3712,7 @@ export class CustomerKpiReportsService {
     distSheet.addRow([]);
     distSheet.addRow([
       'SALE',
-      'Tất cả sale',
+      saleId === undefined ? 'Sale trong phạm vi' : 'Sale đã chọn',
       '',
       '',
       '',
@@ -3688,11 +3723,11 @@ export class CustomerKpiReportsService {
       '',
       '',
     ]);
-    for (const [, data] of saleRows) {
-      const row = this.saleRevenueRow(data);
+    const totals = saleId === undefined ? await this.rollupGroups(rows, window) : undefined;
+    const addDistributionRow = (level: string, name: string, row: SaleRevenueRow) => {
       distSheet.addRow([
-        'Sale',
-        data.saleName,
+        level,
+        name,
         this.visitText(row.visitCustomers),
         this.reachedText(row.keyCustomers),
         this.reachedText(row.nonCustomers),
@@ -3703,56 +3738,23 @@ export class CustomerKpiReportsService {
         this.percentText(row.achievedPct),
         this.verdictText(row.verdict),
       ]);
+    };
+    for (const { data, revenue, hideMoney } of rows) {
+      if (hideMoney) maskRevenueObjectPercent(revenue);
+      addDistributionRow('Sale', data.saleName, revenue);
     }
-    distSheet.addRow([]);
-    distSheet.addRow([
-      'NHÓM',
-      'Tổng theo phòng ban',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-    ]);
-    const inView = saleRows.map(([saleId, data]) => ({
-      saleId,
-      revenue: this.saleRevenueRow(data),
-      departments: data.departments,
-    }));
-    const { groups, company } = await this.rollupGroups(inView, window);
-    for (const group of groups) {
-      distSheet.addRow([
-        'Nhóm',
-        group.name,
-        this.visitText(group.visitCustomers),
-        this.reachedText(group.keyCustomers),
-        this.reachedText(group.nonCustomers),
-        group.dsoKey,
-        group.dsoNon,
-        this.ratioText(group.keyShareRatio),
-        group.quarterTarget,
-        this.percentText(group.achievedPct),
-        this.verdictText(group.verdict),
-      ]);
+    if (totals) {
+      distSheet.addRow([]);
+      distSheet.addRow(['NHÓM', 'Tổng theo phòng ban']);
+      for (const group of totals.groups) {
+        if (percent) maskRevenueObjectPercent(group);
+        addDistributionRow('Nhóm', group.name, group);
+      }
+      if (department === undefined) {
+        distSheet.addRow([]);
+        addDistributionRow('CÔNG TY', 'Tổng công ty', totals.company);
+      }
     }
-    distSheet.addRow([]);
-    distSheet.addRow([
-      'CÔNG TY',
-      'Tổng công ty',
-      this.visitText(company.visitCustomers),
-      this.reachedText(company.keyCustomers),
-      this.reachedText(company.nonCustomers),
-      company.dsoKey,
-      company.dsoNon,
-      this.ratioText(company.keyShareRatio),
-      company.quarterTarget,
-      this.percentText(company.achievedPct),
-      this.verdictText(company.verdict),
-    ]);
 
     const detailSheet = wb.addWorksheet('CHI TIET');
     detailSheet.addRow([
@@ -3773,7 +3775,7 @@ export class CustomerKpiReportsService {
       'Kết luận loại khách',
       ...criteriaNames,
     ]);
-    for (const [, data] of saleRows) {
+    for (const { data, hideMoney } of rows) {
       for (const customer of data.customers) {
         detailSheet.addRow([
           data.saleName,
@@ -3791,27 +3793,33 @@ export class CustomerKpiReportsService {
           customer.totals.inbound,
           customer.totals.outbound,
           customer.totals.orders,
-          this.occurrenceCell(customer.criteria),
-          this.occurrenceRevenueCell(customer.criteria),
-          customer.groupRevenue?.lineTotal ?? '',
+          hideMoney ? '' : this.occurrenceCell(customer.criteria),
+          hideMoney ? '' : this.occurrenceRevenueCell(customer.criteria),
+          hideMoney ? '' : (customer.groupRevenue?.lineTotal ?? ''),
           this.tierCell(customer.tierSummary),
-          ...customer.criteria.map((c) => this.customerCell(c)),
+          ...customer.criteria.map((c) => this.customerCell(c, hideMoney, moneyCriteria.has(c.key))),
         ]);
       }
     }
 
+    const scopeSuffix = department !== undefined
+      ? `_nhom-${department.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+      : saleId !== undefined ? `_sale-${saleId}` : '';
     const buffer = await wb.xlsx.writeBuffer();
     return {
       buffer: Buffer.from(buffer),
-      fileName: `bao-cao-kpi-khach-hang_${from}_${to}.xlsx`,
+      fileName: `bao-cao-kpi-khach-hang${scopeSuffix}_${from}_${to}.xlsx`,
     };
   }
 
-  private criterionCell(c: SaleCriterion): string {
+  private criterionCell(c: SaleCriterion, hideMoney: boolean, moneyCriterion: boolean): string {
     if (c.overridden) return 'Không đạt (ghi đè)';
     if (c.status === 'no_data') return 'Thiếu dữ liệu';
     // Tiêu chí gợi ý đơn hàng: hiện đúng hai số lead cần — số gợi ý + giá trị
-    if (c.orderSuggestion) return this.orderSuggestionText(c.orderSuggestion);
+    if (c.orderSuggestion) return this.orderSuggestionText(c.orderSuggestion, hideMoney);
+    if (hideMoney && moneyCriterion && c.scoringMode === 'ratio') {
+      return c.actualValue === null ? '—' : `${c.actualValue}%`;
+    }
     if (c.scoringMode === 'ratio') {
       const num = c.passedCriteria ?? c.numerator ?? 0;
       const den = c.totalCriteria ?? c.denominatorValue ?? 0;
@@ -3823,26 +3831,30 @@ export class CustomerKpiReportsService {
   }
 
   /** "12 đơn · 340.500.000đ (5/379 khách)" — số gợi ý và tổng giá trị. */
-  private orderSuggestionText(detail: SaleOrderSuggestion): string {
-    return `${detail.count} gợi ý · ${this.moneyText(detail.totalValue)} (${detail.customersWithOrders}/${detail.totalCustomers} khách)`;
+  private orderSuggestionText(detail: SaleOrderSuggestion, hideMoney: boolean): string {
+    const count = `${detail.count} gợi ý`;
+    const customers = `(${detail.customersWithOrders}/${detail.totalCustomers} khách)`;
+    return hideMoney
+      ? `${count} ${customers}`
+      : `${count} · ${this.moneyText(detail.totalValue)} ${customers}`;
   }
 
   private moneyText(value: number): string {
     return `${Math.round(value).toLocaleString('vi-VN')}đ`;
   }
 
-  private customerCell(c: CustomerCriterion): string {
+  private customerCell(c: CustomerCriterion, hideMoney: boolean, moneyCriterion: boolean): string {
     if (c.overridden) return 'Không đạt (ghi đè)';
     if (c.status === 'no_data') return '—';
     // Khách của tiêu chí gợi ý đơn hàng: số đơn chưa chốt + giá trị
     if (c.openOrderCount !== undefined) {
-      return c.openOrderCount > 0
-        ? `${c.openOrderCount} đơn · ${this.moneyText(c.openOrderValue ?? 0)}`
-        : '—';
+      if (c.openOrderCount === 0) return '—';
+      const count = `${c.openOrderCount} đơn`;
+      return hideMoney ? count : `${count} · ${this.moneyText(c.openOrderValue ?? 0)}`;
     }
     if (c.status === 'pass') return 'Đạt';
     if (c.status === 'fail') return 'Không đạt';
-    return `${c.actualValue}%`;
+    return hideMoney && moneyCriterion ? '—' : `${c.actualValue}%`;
   }
 
   /** Số phiếu khách mua trong kỳ — ô của tiêu chí doanh số đúng loại khách. */

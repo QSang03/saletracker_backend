@@ -113,6 +113,13 @@ export class KpiOverviewQueryDto {
   met?: 'true' | 'false';
 }
 
+export class KpiExportQueryDto extends KpiOverviewQueryDto {
+  /** Slug phòng ban trong bảng phân phối KPI. */
+  @IsOptional()
+  @IsString()
+  department?: string;
+}
+
 /**
  * by-sale = KpiOverviewQueryDto + bộ lọc bảng khách hàng + phân trang.
  *

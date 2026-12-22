@@ -22,6 +22,7 @@ import { KpiSlaService } from './kpi-sla.service';
 import { KpiUser } from './kpi-scope.service';
 import {
   KpiBySaleQueryDto,
+  KpiExportQueryDto,
   KpiOverviewQueryDto,
 } from './dto/kpi-report-query.dto';
 import {
@@ -147,13 +148,11 @@ export class CustomerKpiReportsController {
   @Get('export')
   @Permission('khach-hang', 'export')
   async export(
-    @Query('saleId') saleId: string | undefined,
-    @Query() query: any,
+    @Query() query: KpiExportQueryDto,
     @Req() req: any,
     @Res() res: any,
   ) {
     const { buffer, fileName } = await this.reportsService.exportReport(
-      saleId ? Number(saleId) : undefined,
       query,
       req.user,
     );
