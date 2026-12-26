@@ -279,6 +279,9 @@ export class KpiSlaService {
   /**
    * Tin nhắn Zalo lưu `content` dạng JSON (`{"text": ...}`, media có
    * `caption`/`title`). Chỉ trả phần chữ để FE hiển thị, không trả JSON thô.
+   *
+   * Tin chữ gửi từ Zalo Web (`action=rtf`) lưu `text` là object
+   * `{"title": "..."}` thay vì chuỗi — phải bóc title ở trong.
    */
   private normalizeMessageContent(content: unknown): string {
     if (typeof content !== 'string') return '';
@@ -286,6 +289,14 @@ export class KpiSlaService {
     if (!raw.startsWith('{')) return raw;
     try {
       let data: any = JSON.parse(raw);
+      // Một số bản ghi bị double-encode (JSON chứa chuỗi JSON).
+      for (let i = 0; i < 3 && typeof data === 'string' && data.trim().startsWith('{'); i += 1) {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          break;
+        }
+      }
       if (typeof data === 'string') return data;
       if (!data || typeof data !== 'object') return raw;
       for (const key of [
@@ -299,6 +310,21 @@ export class KpiSlaService {
       ]) {
         const value = data[key];
         if (typeof value === 'string' && value.trim()) return value.trim();
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          for (const nestedKey of [
+            'title',
+            'text',
+            'content',
+            'description',
+            'caption',
+            'name',
+            'displayName',
+            'address',
+          ]) {
+            const nested = value[nestedKey];
+            if (typeof nested === 'string' && nested.trim()) return nested.trim();
+          }
+        }
       }
       return '';
     } catch {
