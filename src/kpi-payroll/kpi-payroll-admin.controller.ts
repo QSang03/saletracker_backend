@@ -34,12 +34,8 @@ import {
 /**
  * Controller quản trị công thức & bảng lương KPI — CHỈ ADMIN.
  *
- * CHÍNH SÁCH BẢO MẬT LƯƠNG CÁ NHÂN (TUYỆT ĐỐI):
- * - Toàn bộ endpoint `/sheets*` và `/export` ĐỀU đi qua `maskSheetResponseForAdmin`:
- *   Admin thấy ô đầu vào, các chỉ số KPI phi tiền lương, và **công thức đang áp dụng**,
- *   nhưng **KHÔNG BAO GIỜ** thấy số tiền lương/thưởng/thu hồi cuối của bất kỳ nhân sự nào.
- * - Để kiểm chứng công thức tính ra tiền thật, Admin dùng bộ endpoint `/simulations*`
- *   với dữ liệu giả định (Sandbox), sau đó bấm `apply-template` để áp dụng cho kỳ thật.
+ * Admin xem đầy đủ dữ liệu đầu vào, công thức và kết quả lương của toàn bộ
+ * nhân sự. Nhân viên thường chỉ xem được bảng lương cá nhân qua `/kpi-payroll/me/*`.
  */
 @Controller('kpi-payroll/admin')
 @UseGuards(JwtAuthGuard, AdminAuthGuard)
@@ -93,7 +89,7 @@ export class KpiPayrollAdminController {
     return this.payrollService.deleteTemplate(id);
   }
 
-  // --------------------------------------------------- official sheets (masked)
+  // --------------------------------------------------- official sheets (full)
 
   @Get('sheets')
   listSheets() {
@@ -151,13 +147,13 @@ export class KpiPayrollAdminController {
   }
 
   @Get('sheets/:period/export')
-  async exportMaskedSheet(
+  async exportSheet(
     @Param('period') period: string,
     @Res() res: any,
   ) {
     const sheet = await this.payrollService.getAdminSheet(period);
     const { buffer, fileName } =
-      await this.exportService.exportAdminMaskedSheet(sheet);
+      await this.exportService.exportOfficialSheet(sheet);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

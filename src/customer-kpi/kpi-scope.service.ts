@@ -66,6 +66,22 @@ export class KpiScopeService {
   }
 
   /**
+   * Các role được xem lương/thưởng của nhân sự khác trong phạm vi quản lý:
+   * admin / pm-khach-hang / view / manager. Nhân viên thường chỉ xem được
+   * lương của chính mình.
+   */
+  canViewOthersSalary(user: KpiUser | null | undefined): boolean {
+    const roles = this.roleNames(user);
+    return (
+      roles.includes('admin') ||
+      roles.includes('pm-khach-hang') ||
+      roles.includes('view') ||
+      roles.includes('manager') ||
+      roles.some((role) => role.startsWith('manager-'))
+    );
+  }
+
+  /**
    * Slug các phòng ban CÓ `server_ip` mà user thuộc về. Phòng không có IP chỉ
    * mang tính tượng trưng (Chiến dịch, Dev...) — không thuộc phạm vi KPI.
    */

@@ -350,12 +350,10 @@ function classifyMaskedCell(
 }
 
 /**
- * STRICT SALARY PRIVACY GUARD:
- * Strips every `isSalaryOutput: true` field from Admin Official API responses
- * (`computedValues`, `syncedInputs`, `manualInputs`, `totals`) so NO role (not even Admin)
- * can see another employee's final salary/bonus numbers.
- * Admin ONLY retains inputs, non-salary KPI metrics, `appliedFormulas`,
- * and fixed pass/fail status indicators (`maskedStatus` & `maskedTotalsSummary`).
+ * Legacy masking helper (not used by payroll views since managers/admin/pm
+ * were allowed to see employee salaries; regular users only access `/me/*`).
+ * Strips every `isSalaryOutput: true` field from a sheet response and keeps
+ * only fixed pass/fail status indicators (`maskedStatus` & `maskedTotalsSummary`).
  */
 export function maskSheetResponseForAdmin(
   sheet: KpiPayrollSheetResponse,

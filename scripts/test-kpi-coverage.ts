@@ -538,6 +538,21 @@ const workingDays = new WorkingDaysService(fakeRepo);
   assert.equal(quarterFull.snapshot?.targetValue, 100);
   assert.equal(quarterFull.achievedPct, 90);
 
+  // Quản lý/admin/pm xem đầy đủ lương/thưởng trong phạm vi (maskSalary = false)
+  const quarterPrivileged: any = {
+    sale_id: 1,
+    target_value: 100,
+    actual_revenue: 90,
+    monthly_bonus_total: 3,
+    clawback_amount: 4,
+    status: 'FAILED_REVENUE',
+    snapshot: { targetValue: 100 },
+  };
+  maskQuarterRow(quarterPrivileged, 'full', false);
+  assert.equal(quarterPrivileged.monthly_bonus_total, 3);
+  assert.equal(quarterPrivileged.clawback_amount, 4);
+  assert.equal(quarterPrivileged.target_value, 100);
+
   const daily: any = {
     target: 100,
     actual: 90,

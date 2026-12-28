@@ -4,8 +4,8 @@
 /**
  * Mask dữ liệu KPI theo chính sách:
  * - `self`: chính sale → full (kể cả thưởng).
- * - `outcome`: role khác → **thưởng/clawback luôn null**; doanh số phụ thuộc
- *   công tắc admin:
+ * - `outcome`: role khác → lương/thưởng hiển thị đầy đủ với quản lý/admin/pm
+ *   trong phạm vi, ẩn với nhân viên thường; doanh số phụ thuộc công tắc admin:
  *     - `full` (mặc định): xem số doanh số/doanh thu/target như bình thường.
  *     - `percent`: chỉ xem % (key share, % đạt); mọi số tiền tuyệt đối = null.
  *
@@ -96,8 +96,8 @@ export function maskSaleDataPercent(data: any): void {
 }
 
 /**
- * `KpiMonthlyResult`: tiền thưởng là lương → **luôn** mask với người khác,
- * không phụ thuộc công tắc doanh số.
+ * `KpiMonthlyResult`: tiền thưởng là lương → mask với nhân viên thường xem
+ * dòng của người khác (quản lý/admin/pm xem đầy đủ trong phạm vi).
  */
 export function maskMonthlySalary(row: any): any {
   if (row && 'bonus_amount' in row) row.bonus_amount = null;
@@ -106,18 +106,25 @@ export function maskMonthlySalary(row: any): any {
 
 /**
  * `KpiQuarterlySettlement`:
- * - `monthly_bonus_total`, `clawback_amount` là lương → luôn mask.
+ * - `monthly_bonus_total`, `clawback_amount` là lương → mask khi
+ *   `maskSalary` bật (mặc định), giữ nguyên khi quản lý/admin/pm xem.
  * - `target_value`, `actual_revenue`, `snapshot` là doanh số → chỉ mask ở
  *   chế độ percent; luôn thêm `achievedPct` để xem % khi bị mask.
  */
-export function maskQuarterRow(row: any, mode: RevenueViewMode): any {
+export function maskQuarterRow(
+  row: any,
+  mode: RevenueViewMode,
+  maskSalary = true,
+): any {
   if (!row) return row;
   const target = Number(row.target_value) || 0;
   const actual = Number(row.actual_revenue) || 0;
   row.achievedPct =
     target > 0 ? Math.round((actual / target) * 10000) / 100 : null;
-  row.monthly_bonus_total = null;
-  row.clawback_amount = null;
+  if (maskSalary) {
+    row.monthly_bonus_total = null;
+    row.clawback_amount = null;
+  }
   if (mode === 'percent') {
     row.target_value = null;
     row.actual_revenue = null;

@@ -41,7 +41,6 @@ import {
 } from './kpi-payroll.types';
 import {
   evaluatePayrollSheet,
-  maskSheetResponseForAdmin,
   validateTemplateConfig,
 } from './kpi-payroll-formula.engine';
 import {
@@ -418,7 +417,7 @@ export class KpiPayrollService {
       totals: evalResult.totals,
       formulaErrors: evalResult.formulaErrors,
       maskedColumnKeys: [],
-      privacyMode: 'self_unmasked',
+      privacyMode: 'full_unmasked',
       lastSyncedAt: sheet.last_synced_at
         ? sheet.last_synced_at.toISOString()
         : null,
@@ -735,8 +734,7 @@ export class KpiPayrollService {
     }
 
     await this.refreshDraftRowTeamNames(sheet, rows);
-    const dto = await this.buildSheetDtoFromStoredRows(sheet, rows);
-    return maskSheetResponseForAdmin(dto);
+    return this.buildSheetDtoFromStoredRows(sheet, rows);
   }
 
   // -------------------------------------- Team Read-Only Views (Manager / PM)
@@ -830,7 +828,7 @@ export class KpiPayrollService {
       for (const col of columns) {
         if (col.summable) totals[col.key] = 0;
       }
-      return maskSheetResponseForAdmin({
+      return {
         id: 0,
         periodMonth,
         fiscalYear: qMeta.fiscalYear,
@@ -849,11 +847,11 @@ export class KpiPayrollService {
         totals,
         formulaErrors: [],
         maskedColumnKeys: [],
-        privacyMode: 'self_unmasked',
+        privacyMode: 'full_unmasked',
         lastSyncedAt: null,
         finalizedAt: null,
         finalizedBy: null,
-      });
+      };
     }
 
     const rows = await this.rowRepo.find({
@@ -865,7 +863,7 @@ export class KpiPayrollService {
     const fullDto = await this.buildSheetDtoFromStoredRows(sheet, rows);
 
     if (scopedSaleIds === undefined) {
-      return maskSheetResponseForAdmin(fullDto);
+      return fullDto;
     }
 
     const scopedSet = new Set(scopedSaleIds);
@@ -887,12 +885,13 @@ export class KpiPayrollService {
       scopedTotals[col.key] = sum;
     }
 
-    return maskSheetResponseForAdmin({
+    return {
       ...fullDto,
       rows: scopedRows,
       totals: scopedTotals,
       formulaErrors: scopedFormulaErrors,
-    });
+      privacyMode: 'full_unmasked',
+    };
   }
 
   async syncAdminSheet(period?: string): Promise<KpiPayrollSheetResponse> {
@@ -1015,7 +1014,7 @@ export class KpiPayrollService {
       snapshot,
       levelsInfo.levels,
     );
-    return maskSheetResponseForAdmin(dto);
+    return dto;
   }
 
   async updateAdminRow(
@@ -1105,7 +1104,7 @@ export class KpiPayrollService {
     }
 
     const fullDto = await this.buildSheetDtoFromStoredRows(sheet, rows);
-    return maskSheetResponseForAdmin(fullDto);
+    return fullDto;
   }
 
   private async syncRowManualsToProfile(
@@ -1214,7 +1213,7 @@ export class KpiPayrollService {
       snapshot,
       levelsInfo.levels,
     );
-    return maskSheetResponseForAdmin(fullDto);
+    return fullDto;
   }
 
   async applyTemplateToSheet(
@@ -1278,7 +1277,7 @@ export class KpiPayrollService {
     fullDto.status = KpiPayrollSheetStatus.FINALIZED;
     fullDto.finalizedAt = sheet.finalized_at.toISOString();
     fullDto.finalizedBy = sheet.finalized_by;
-    return maskSheetResponseForAdmin(fullDto);
+    return fullDto;
   }
 
   async reopenSheet(period: string): Promise<KpiPayrollSheetResponse> {
@@ -1299,7 +1298,7 @@ export class KpiPayrollService {
       order: { employee_code: 'ASC', id: 'ASC' },
     });
     const fullDto = await this.buildSheetDtoFromStoredRows(sheet, rows);
-    return maskSheetResponseForAdmin(fullDto);
+    return fullDto;
   }
 
   // --------------------------------------------------- Sale KPI Profiles

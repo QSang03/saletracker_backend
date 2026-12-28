@@ -12,10 +12,10 @@ import { KpiPayrollService } from './kpi-payroll.service';
 import { KpiPayrollExportService } from './kpi-payroll-export.service';
 
 /**
- * Controller bảng KPI nhân sự CHỈ XEM & ẨN LƯƠNG cho Manager / PM Khách hàng (+ Admin).
+ * Controller bảng KPI nhân sự CHỈ XEM cho Manager / PM Khách hàng (+ Admin).
  *
- * - `admin` / `pm-khach-hang`: xem toàn công ty (đã mask toàn bộ cột lương `isSalaryOutput: true`).
- * - `manager` / `manager-*`: chỉ xem nhân sự thuộc các phòng ban có `server_ip` của mình (đã mask lương + tổng cục bộ).
+ * - `admin` / `pm-khach-hang`: xem toàn công ty (đầy đủ cột lương `isSalaryOutput: true`).
+ * - `manager` / `manager-*`: chỉ xem nhân sự thuộc các phòng ban có `server_ip` của mình (đầy đủ lương + tổng cục bộ).
  * - User thường (Sale): nhận HTTP 403 Forbidden; dùng `/kpi-payroll/me/*` để xem bảng lương cá nhân đầy đủ của chính mình.
  */
 @Controller('kpi-payroll/team')
@@ -40,14 +40,14 @@ export class KpiPayrollTeamController {
   }
 
   @Get('sheets/:period/export')
-  async exportTeamMaskedSheet(
+  async exportTeamSheet(
     @Param('period') period: string,
     @Req() req: { user: KpiUser },
     @Res() res: any,
   ) {
     const sheet = await this.payrollService.getTeamSheet(period, req.user);
     const { buffer, fileName } =
-      await this.exportService.exportAdminMaskedSheet(sheet);
+      await this.exportService.exportOfficialSheet(sheet);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

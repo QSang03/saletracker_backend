@@ -17,11 +17,10 @@ import {
 @Injectable()
 export class KpiPayrollExportService {
   /**
-   * Xuất bảng Excel cho Admin ở chế độ Official:
-   * TUYỆT ĐỐI KHÔNG xuất giá trị tiền lương thật của nhân viên.
-   * Các cột `isSalaryOutput: true` chỉ xuất công thức sống hoặc dấu khóa ẩn.
+   * Xuất bảng Excel Official cho Admin / PM / Quản lý:
+   * đầy đủ dữ liệu đầu vào, công thức sống và kết quả lương của từng nhân sự.
    */
-  async exportAdminMaskedSheet(
+  async exportOfficialSheet(
     sheet: KpiPayrollSheetResponse,
   ): Promise<{ buffer: Buffer; fileName: string }> {
     const workbook = new ExcelJS.Workbook();
@@ -35,8 +34,8 @@ export class KpiPayrollExportService {
     this.writeSheetBanner(
       ws,
       sheet.columns.length,
-      `KPI ${sheet.periodMonth} (${sheet.quarterLabel}) | BẢN CẤU HÌNH & CÔNG THỨC (ẨN LƯƠNG CÁ NHÂN)`,
-      'Ô xanh: nhập liệu | Ô trắng: công thức | Các cột lương cá nhân đã được ẩn dữ liệu bảo mật.',
+      `KPI ${sheet.periodMonth} (${sheet.quarterLabel}) | BẢNG LƯƠNG KPI`,
+      'Ô xanh: nhập liệu | Ô trắng: công thức | Kết quả lương hiển thị đầy đủ.',
     );
 
     this.writeHeaderRow(ws, sheet.columns);
@@ -52,17 +51,13 @@ export class KpiPayrollExportService {
       sheet.columns.forEach((col, colIdx) => {
         const cell = excelRow.getCell(colIdx + 1);
         const applied = row.appliedFormulas[col.key];
-        const isMaskedSalary = col.isSalaryOutput;
         const remappedFormula = applied?.formula
           ? remapPattern
             ? applied.formula.replace(remapPattern, String(rowNumber))
             : applied.formula
           : null;
 
-        if (isMaskedSalary) {
-          // Write plain text only (NEVER a live Excel formula) so Excel does not evaluate real employee salaries on open.
-          cell.value = remappedFormula ? remappedFormula : '••••••';
-        } else if (remappedFormula) {
+        if (remappedFormula) {
           cell.value = { formula: remappedFormula.replace(/^=/, '') };
         } else {
           const val = row.computedValues[col.key] ?? null;
@@ -72,7 +67,7 @@ export class KpiPayrollExportService {
       });
     });
 
-    this.writeTotalsRow(ws, sheet.columns, sheet.rows.length, true);
+    this.writeTotalsRow(ws, sheet.columns, sheet.rows.length);
     this.applyColumnWidths(ws, sheet.columns);
 
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
@@ -284,7 +279,6 @@ export class KpiPayrollExportService {
     ws: ExcelJS.Worksheet,
     columns: KpiPayrollColumn[],
     rowCount: number,
-    maskSalary: boolean,
   ): void {
     const totalRowNumber = DATA_START_ROW + rowCount + 1;
     const row = ws.getRow(totalRowNumber);
@@ -295,9 +289,7 @@ export class KpiPayrollExportService {
     columns.forEach((col, idx) => {
       const cell = row.getCell(idx + 1);
       if (col.summable) {
-        if (maskSalary && col.isSalaryOutput) {
-          cell.value = '••••••';
-        } else if (rowCount > 0) {
+        if (rowCount > 0) {
           cell.value = {
             formula: `SUM(${col.colLetter}${DATA_START_ROW}:${col.colLetter}${endRow})`,
           };

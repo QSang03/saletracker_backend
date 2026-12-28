@@ -326,21 +326,36 @@ async function runTests() {
     totalRows: 3,
   });
 
-  console.log('6. Testing Excel export (Admin masked vs Sale self)...');
+  console.log('6. Testing Excel export (Official full salary vs Sale self)...');
   const exporter = new KpiPayrollExportService();
-  const adminExport = await exporter.exportAdminMaskedSheet(masked);
-  assert.ok(adminExport.buffer.length > 5000, 'Admin Excel export buffer generated');
+  const officialExport = await exporter.exportOfficialSheet(fakeAdminSheet);
+  assert.ok(officialExport.buffer.length > 5000, 'Official Excel export buffer generated');
 
-  // Verify Admin export never writes live formulas or numeric values into isSalaryOutput cells
-  const adminWb = new ExcelJS.Workbook();
-  await adminWb.xlsx.load(adminExport.buffer as any);
-  const adminWs = adminWb.getWorksheet('Mô phỏng toàn bộ')!;
+  // Official export writes live salary formulas / real values, never masked placeholders
+  const officialWb = new ExcelJS.Workbook();
+  await officialWb.xlsx.load(officialExport.buffer as any);
+  const officialWs = officialWb.getWorksheet('Mô phỏng toàn bộ')!;
+  assert.ok(!String(officialWs.getCell('A1').value).includes('ẨN LƯƠNG'));
+  let checkedFormulaSalaryCol = false;
   DEFAULT_KPI_COLUMNS.forEach((col, idx) => {
-    if (col.isSalaryOutput) {
-      const v = adminWs.getRow(DATA_START_ROW).getCell(idx + 1).value;
-      assert.equal(typeof v, 'string', `Admin export ${col.key} must be plain text (never live formula/number)`);
+    if (!col.isSalaryOutput) return;
+    const v: any = officialWs.getRow(DATA_START_ROW).getCell(idx + 1).value;
+    assert.notEqual(v, '••••••', `Official export ${col.key} must not be masked`);
+    if (fakeAdminSheet.rows[0].appliedFormulas[col.key]?.formula) {
+      assert.equal(typeof v, 'object', `Official export ${col.key} must be a live formula`);
+      assert.ok(v.formula, `Official export ${col.key} must contain formula text`);
+      checkedFormulaSalaryCol = true;
+    } else if (fakeAdminSheet.rows[0].computedValues[col.key] != null) {
+      assert.equal(v, fakeAdminSheet.rows[0].computedValues[col.key], `Official export ${col.key} must contain the computed value`);
     }
   });
+  assert.ok(checkedFormulaSalaryCol, 'Expected at least one salary formula column in official export');
+  const totalSalaryCol = DEFAULT_KPI_COLUMNS.find((col) => col.isSalaryOutput && col.summable);
+  assert.ok(totalSalaryCol, 'Expected a summable salary column');
+  const totalSalaryCell: any = officialWs
+    .getRow(DATA_START_ROW + fakeAdminSheet.rows.length + 1)
+    .getCell(DEFAULT_KPI_COLUMNS.indexOf(totalSalaryCol!) + 1).value;
+  assert.ok(typeof totalSalaryCell === 'object' && String(totalSalaryCell.formula).startsWith('SUM('), 'Official export totals must sum salary columns');
 
   // Verify Sale self export remaps row references (e.g. row 14 -> row 5)
   const shiftedRow = {
@@ -360,25 +375,24 @@ async function runTests() {
       },
     },
   };
-  const filteredMaskedExport = await exporter.exportAdminMaskedSheet({
-    ...masked,
+  const filteredExport = await exporter.exportOfficialSheet({
+    ...fakeAdminSheet,
     rows: [shiftedRow],
   });
   const filteredWb = new ExcelJS.Workbook();
-  await filteredWb.xlsx.load(filteredMaskedExport.buffer as any);
+  await filteredWb.xlsx.load(filteredExport.buffer as any);
   const filteredWs = filteredWb.getWorksheet('Mô phỏng toàn bộ')!;
-  const maskedE5 = filteredWs.getRow(DATA_START_ROW).getCell(5).value as { formula?: string };
+  const filteredE5 = filteredWs.getRow(DATA_START_ROW).getCell(5).value as { formula?: string };
   assert.equal(
-    maskedE5?.formula,
+    filteredE5?.formula,
     'IF(D5="","",VLOOKUP(D5,SalaryLevels!$A$2:$C$501,2,FALSE))',
-    'Filtered masked export must remap non-salary formula row 14 -> row 5',
+    'Filtered export must remap non-salary formula row 14 -> row 5',
   );
-  const maskedH5 = filteredWs.getRow(DATA_START_ROW).getCell(8).value;
-  assert.equal(typeof maskedH5, 'string', 'Masked salary column in filtered export must stay plain string');
+  const filteredH5 = filteredWs.getRow(DATA_START_ROW).getCell(8).value as { formula?: string };
   assert.equal(
-    maskedH5,
-    '=IF(D5="","",G5*P_THAM_NIEN_NAM)',
-    'Filtered masked export must remap masked plain-text formula row 14 -> row 5',
+    filteredH5?.formula,
+    'IF(D5="","",G5*P_THAM_NIEN_NAM)',
+    'Filtered export must remap salary formula row 14 -> row 5',
   );
   const selfExport = await exporter.exportMyPayroll({
     hasRow: true,

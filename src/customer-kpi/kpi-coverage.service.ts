@@ -378,8 +378,9 @@ export class KpiCoverageService {
   // ------------------------------------------------------------- monthly
 
   /**
-   * Chỉ chính sale của dòng mới thấy `bonus_amount`; mọi role khác (kể cả
-   * admin/pm/manager) nhận `null`.
+   * Chính sale luôn thấy `bonus_amount` của mình; quản lý/admin/pm được xem
+   * lương/thưởng của nhân sự trong phạm vi. Nhân viên thường không nhận dòng
+   * của người khác (đã giới hạn bởi `scopeUserIds`).
    */
   private monthlyRowForView<T extends { sale_id: number }>(
     row: T,
@@ -390,11 +391,16 @@ export class KpiCoverageService {
       ...row,
       visibility: self ? 'self' : 'outcome',
     };
-    if (!self) maskMonthlySalary(result);
+    if (!self && !this.scope.canViewOthersSalary(user)) {
+      maskMonthlySalary(result);
+    }
     return result;
   }
 
-  /** Quyết toán quý: lương luôn mask; doanh số theo công tắc full/percent. */
+  /**
+   * Quyết toán quý: quản lý/admin/pm xem đầy đủ lương/thưởng; doanh số vẫn
+   * theo công tắc full/percent.
+   */
   private quarterRowForView<T extends { sale_id: number }>(
     row: T,
     user: KpiUser,
@@ -405,7 +411,9 @@ export class KpiCoverageService {
       ...row,
       visibility: self ? 'self' : 'outcome',
     };
-    if (!self) maskQuarterRow(result, mode);
+    if (!self) {
+      maskQuarterRow(result, mode, !this.scope.canViewOthersSalary(user));
+    }
     return result;
   }
 

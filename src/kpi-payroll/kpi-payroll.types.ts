@@ -43,7 +43,8 @@ export interface KpiPayrollColumn {
   format: KpiColumnFormat;
   /**
    * TRUE for any column representing salary, bonus, allowance payout, or clawback.
-   * Backend MUST mask all `isSalaryOutput: true` values & totals to `null` in Admin Official views.
+   * Such columns are shown in full to Admin / PM / Manager payroll views; only
+   * the employee's own `/me/*` view is allowed for regular users.
    */
   isSalaryOutput: boolean;
   summable: boolean;
@@ -160,7 +161,7 @@ export interface KpiPayrollSheetResponse {
   formulaErrors: PayrollFormulaErrorItem[];
   maskedColumnKeys: string[];
   maskedTotalsSummary?: Record<string, MaskedColumnSummary>;
-  privacyMode: 'admin_masked' | 'self_unmasked' | 'sandbox';
+  privacyMode: 'admin_masked' | 'self_unmasked' | 'full_unmasked' | 'sandbox';
   lastSyncedAt: string | null;
   finalizedAt: string | null;
   finalizedBy: number | null;
