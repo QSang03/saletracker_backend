@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { AdminAuthGuard } from '../common/guards/admin-auth.guard';
+import { AdminOrViewReadGuard } from '../common/guards/admin-or-view-read.guard';
 import {
   SalaryLevelInput,
   SalaryLevelsService,
@@ -22,7 +22,7 @@ import { SalaryLevel } from './salary_level.entity';
 import { SalaryLevelSet } from './salary_level_set.entity';
 
 /**
- * Cấu hình LƯƠNG THEO LEVEL — chỉ ADMIN được phép thao tác (AdminAuthGuard).
+ * Cấu hình LƯƠNG THEO LEVEL — ADMIN ghi đầy đủ, VIEW chỉ đọc (GET).
  *
  * LƯU Ý BẢO MẬT: đây là các endpoint cấu hình. Số lương của từng sale KHÔNG
  * bao giờ đi qua controller này — nó chỉ được gắn vào đúng dòng của chính
@@ -30,7 +30,7 @@ import { SalaryLevelSet } from './salary_level_set.entity';
  * `CustomerKpiReportsService.overview`).
  */
 @Controller('salary-levels')
-@UseGuards(AuthGuard('jwt'), AdminAuthGuard)
+@UseGuards(AuthGuard('jwt'), AdminOrViewReadGuard)
 export class SalaryLevelsController {
   constructor(private readonly salaryLevelsService: SalaryLevelsService) {}
 

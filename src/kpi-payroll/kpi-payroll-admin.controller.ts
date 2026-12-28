@@ -13,7 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { AdminAuthGuard } from '../common/guards/admin-auth.guard';
+import { AdminOrViewReadGuard } from '../common/guards/admin-or-view-read.guard';
 import { KpiUser } from '../customer-kpi/kpi-scope.service';
 import { KpiPayrollService } from './kpi-payroll.service';
 import { KpiPayrollExportService } from './kpi-payroll-export.service';
@@ -32,13 +32,14 @@ import {
 } from './dto/kpi-payroll.dto';
 
 /**
- * Controller quản trị công thức & bảng lương KPI — CHỈ ADMIN.
+ * Controller quản trị công thức & bảng lương KPI — ADMIN ghi đầy đủ, VIEW chỉ đọc.
  *
- * Admin xem đầy đủ dữ liệu đầu vào, công thức và kết quả lương của toàn bộ
- * nhân sự. Nhân viên thường chỉ xem được bảng lương cá nhân qua `/kpi-payroll/me/*`.
+ * Admin xem/chỉnh đầy đủ dữ liệu đầu vào, công thức và kết quả lương của toàn bộ
+ * nhân sự. Role `view` được gọi các endpoint GET (xem bảng, công thức, xuất Excel)
+ * nhưng bị chặn mọi thao tác ghi. Nhân viên thường dùng `/kpi-payroll/me/*`.
  */
 @Controller('kpi-payroll/admin')
-@UseGuards(JwtAuthGuard, AdminAuthGuard)
+@UseGuards(JwtAuthGuard, AdminOrViewReadGuard)
 export class KpiPayrollAdminController {
   constructor(
     private readonly payrollService: KpiPayrollService,
