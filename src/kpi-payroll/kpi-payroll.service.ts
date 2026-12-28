@@ -750,7 +750,11 @@ export class KpiPayrollService {
       (typeof role === 'string' ? role : (role?.name ?? '')).toLowerCase(),
     );
 
-    if (roles.includes('admin') || roles.includes('pm-khach-hang')) {
+    if (
+      roles.includes('admin') ||
+      roles.includes('pm-khach-hang') ||
+      roles.includes('view')
+    ) {
       return undefined;
     }
 
@@ -758,7 +762,7 @@ export class KpiPayrollService {
       roles.includes('manager') || roles.some((r) => r.startsWith('manager-'));
     if (!isManager) {
       throw new ForbiddenException(
-        'Chỉ Admin, PM Khách hàng hoặc Quản lý phòng ban được xem bảng KPI nhân sự',
+        'Chỉ Admin, PM Khách hàng, role View hoặc Quản lý phòng ban được xem bảng KPI nhân sự',
       );
     }
 

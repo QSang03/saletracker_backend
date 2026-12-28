@@ -12,9 +12,9 @@ import { KpiPayrollService } from './kpi-payroll.service';
 import { KpiPayrollExportService } from './kpi-payroll-export.service';
 
 /**
- * Controller bảng KPI nhân sự CHỈ XEM cho Manager / PM Khách hàng (+ Admin).
+ * Controller bảng KPI nhân sự CHỈ XEM cho Manager / PM Khách hàng / role View (+ Admin).
  *
- * - `admin` / `pm-khach-hang`: xem toàn công ty (đầy đủ cột lương `isSalaryOutput: true`).
+ * - `admin` / `pm-khach-hang` / `view`: xem toàn công ty, chỉ đọc (đầy đủ cột lương `isSalaryOutput: true`).
  * - `manager` / `manager-*`: chỉ xem nhân sự thuộc các phòng ban có `server_ip` của mình (đầy đủ lương + tổng cục bộ).
  * - User thường (Sale): nhận HTTP 403 Forbidden; dùng `/kpi-payroll/me/*` để xem bảng lương cá nhân đầy đủ của chính mình.
  */
