@@ -11,6 +11,7 @@ export interface UserRoleObject {
 export interface UserPermissionObject {
   id?: number;
   name: string;
+  action?: string;
 }
 
 export interface AuthenticatedUser {

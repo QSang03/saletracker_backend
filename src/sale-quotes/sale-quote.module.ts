@@ -16,6 +16,12 @@ import { SaleExcelItem } from './entities/sale-excel-item.entity';
 import { SaleExcelPermission } from './entities/sale-excel-permission.entity';
 import { SaleExcelTemplate } from './entities/sale-excel-template.entity';
 import { User } from '../users/user.entity';
+import { SaleProductEquivalent } from './entities/sale-product-equivalent.entity';
+import { SaleProductEquivalentController } from './controllers/sale-product-equivalent.controller';
+import { SaleEquivalentCatalogService } from './services/sale-equivalent-catalog.service';
+import { SaleEquivalentPmService } from './services/sale-equivalent-pm.service';
+import { SaleEquivalentAiService } from './services/sale-equivalent-ai.service';
+import { ZaloPythonApiClient } from '../customer-kpi/zalo-python-api.client';
 
 import { SaleSettingsService } from './services/sale-settings.service';
 import { SalePricingService } from './services/sale-pricing.service';
@@ -40,6 +46,7 @@ import { SaleExcelCatalogController } from './controllers/sale-excel-catalog.con
     AuthModule,
     TypeOrmModule.forFeature([
       Product,
+      SaleProductEquivalent,
       Category,
       User,
       SaleQuoteSetting,
@@ -58,12 +65,17 @@ import { SaleExcelCatalogController } from './controllers/sale-excel-catalog.con
   ],
   controllers: [
     SaleCatalogController,
+    SaleProductEquivalentController,
     SaleQuoteController,
     SaleBuildController,
     SaleQuickCaseController,
     SaleExcelCatalogController,
   ],
   providers: [
+    SaleEquivalentCatalogService,
+    SaleEquivalentPmService,
+    SaleEquivalentAiService,
+    ZaloPythonApiClient,
     SaleSettingsService,
     SalePricingService,
     SaleTextRendererService,

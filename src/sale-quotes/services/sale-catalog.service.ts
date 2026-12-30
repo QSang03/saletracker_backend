@@ -13,9 +13,30 @@ import { getUserId } from '../utils/entity-access.util';
 import { stripHtml } from '../utils/text.util';
 
 const MAX_SEARCH_TOKENS = 8;
+export const EQUIVALENT_SEARCH_LIMIT = 20;
+
+export interface EquivalentCatalogQuery {
+  search?: string;
+  productId?: number;
+  category?: string;
+  categoryId?: number;
+  minPrice?: number;
+  maxPrice?: number;
+  limit: number;
+}
 
 function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+function capacitySearchPattern(token: string): string | undefined {
+  const parts = /^(\d+(?:[.,]\d+)?)([gt])b?$/.exec(token);
+  if (!parts) return undefined;
+  const [, amount, unit] = parts;
+  // S1 may use G/GB, spaced units, or compact suffixes like 16GD5 and 512GSSD.
+  // Match whole capacities so 16 GB cannot match 116G or 16Gbps.
+  const number = amount.replace(/[.,]/, '[.,]');
+  return `(^|[^[:alnum:]_])(ram|ssd|nvme)?[[:space:]]*(1[[:space:]]*[x×][[:space:]]*)?${number}[[:space:]]*${unit}b?(ddr[3-5]|d[3-5]|ssd|nvme)?([^[:alnum:]_]|$)`;
 }
 
 @Injectable()
@@ -30,6 +51,32 @@ export class SaleCatalogService {
   ) {}
 
   async search(query: CatalogQueryDto, user: AuthenticatedUser) {
+    const { rows, total, page, pageSize } = await this.searchProducts(query);
+    const rules = await this.settingsService.getEffectiveRules(getUserId(user));
+    return { data: rows.map((product) => this.mapProduct(product, rules, false)), total, page, pageSize };
+  }
+
+  async searchForEquivalents({ search, productId, category, categoryId, minPrice, maxPrice, limit }: EquivalentCatalogQuery) {
+    if (productId !== undefined) {
+      const product = await this.productRepo.findOne({
+        where: { id: productId, isActive: true },
+        relations: { brand: true, category: true },
+      });
+      return {
+        rows: product ? [product] : [],
+        total: product ? 1 : 0,
+        page: 1,
+        pageSize: 1,
+      };
+    }
+    const id = categoryId ?? (category && /^\d+$/.test(category) ? Number(category) : undefined);
+    return this.searchProducts(
+      { search, categoryId: id, minPrice, maxPrice, pageSize: Math.min(limit, EQUIVALENT_SEARCH_LIMIT) },
+      { categoryName: id === undefined ? category : undefined },
+    );
+  }
+
+  private async searchProducts(query: CatalogQueryDto, tool?: { categoryName?: string }) {
     const page = Math.max(1, Number(query.page) || 1);
     const pageSize = Math.max(
       1,
@@ -43,7 +90,8 @@ export class SaleCatalogService {
       .where('p.is_active = :active', { active: true });
 
     const searchPhrase = query.search?.trim().toLowerCase() ?? '';
-    const tokens = searchPhrase
+    const tokenText = tool ? searchPhrase.replace(/\b(\d+(?:[.,]\d+)?)\s+([gt]b?)\b/g, '$1$2') : searchPhrase;
+    const tokens = tokenText
       .split(/\s+/)
       .filter(Boolean)
       .slice(0, MAX_SEARCH_TOKENS);
@@ -52,15 +100,18 @@ export class SaleCatalogService {
       const relevanceParts: string[] = [];
       tokens.forEach((token, index) => {
         const key = `keyword${index}`;
-        qb.andWhere(
-          `(LOWER(p.product_code) LIKE :${key}
-            OR LOWER(p.product_name) LIKE :${key})`,
-          { [key]: `%${escapeLikePattern(token)}%` },
-        );
+        const capacityPattern = tool ? capacitySearchPattern(token) : undefined;
+        const operator = capacityPattern ? 'REGEXP' : 'LIKE';
+        const nameMatch = `LOWER(p.product_name) ${operator} :${key}`;
+        const codeMatch = `LOWER(p.product_code) ${operator} :${key}`;
+        const descriptionMatch = tool ? ` OR LOWER(p.description) ${operator} :${key}` : '';
+        qb.andWhere(`(${codeMatch} OR ${nameMatch}${descriptionMatch})`, {
+          [key]: capacityPattern ?? `%${escapeLikePattern(token)}%`,
+        });
 
         relevanceParts.push(
-          `(CASE WHEN LOWER(p.product_name) LIKE :${key} THEN 10 ELSE 0 END)`,
-          `(CASE WHEN LOWER(p.product_code) LIKE :${key} THEN 8 ELSE 0 END)`,
+          `(CASE WHEN ${nameMatch} THEN 10 ELSE 0 END)`,
+          `(CASE WHEN ${codeMatch} THEN 8 ELSE 0 END)`,
         );
       });
 
@@ -99,6 +150,12 @@ export class SaleCatalogService {
       qb.andWhere('c.id IN (:...catIds)', { catIds });
     } else if (query.categoryId) {
       qb.andWhere('c.id = :categoryId', { categoryId: query.categoryId });
+    }
+
+    if (tool?.categoryName) {
+      qb.andWhere('(LOWER(c.cat_name) LIKE :categoryName OR LOWER(c.slug) LIKE :categoryName)', {
+        categoryName: `%${escapeLikePattern(tool.categoryName.toLowerCase())}%`,
+      });
     }
 
     if (query.inStock) {
@@ -145,16 +202,7 @@ export class SaleCatalogService {
     qb.skip((page - 1) * pageSize).take(pageSize);
 
     const [rows, total] = await qb.getManyAndCount();
-    const rules = await this.settingsService.getEffectiveRules(
-      getUserId(user),
-    );
-
-    return {
-      data: rows.map((product) => this.mapProduct(product, rules, false)),
-      total,
-      page,
-      pageSize,
-    };
+    return { rows, total, page, pageSize };
   }
 
   /**
@@ -162,7 +210,7 @@ export class SaleCatalogService {
    * Không áp dụng filter role/permission (khác GET /categories của PM).
    * Search tokenized + relevance giống GET /sale-quotes/catalog.
    */
-  async listCategories(query: SaleCategoryQueryDto) {
+  async listCategories(query: SaleCategoryQueryDto, limit?: number) {
     const qb = this.categoryRepo
       .createQueryBuilder('c')
       .select(['c.id', 'c.catName', 'c.slug'])
@@ -207,6 +255,7 @@ export class SaleCatalogService {
     }
 
     qb.addOrderBy('c.id', 'ASC');
+    if (limit !== undefined) qb.take(Math.min(limit, EQUIVALENT_SEARCH_LIMIT));
 
     const rows = await qb.getMany();
     return rows.map((row) => ({

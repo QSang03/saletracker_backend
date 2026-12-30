@@ -21,11 +21,48 @@ export interface PythonZaloContact {
   displayName: string | null;
 }
 
+export interface SaleEquivalentToolCall {
+  id: string;
+  name: 'search_s1_products' | 'search_s1_categories' | 'get_s1_product_details' | 'search_web';
+  arguments: string;
+}
+
+export interface SaleEquivalentToolExchange extends Omit<SaleEquivalentToolCall, 'name'> {
+  name: SaleEquivalentToolCall['name'] | 'read_web_page' | 'finish_verification' | 'extract_product_profiles';
+  output: string;
+}
+
+export interface SaleEquivalentProgressStep {
+  id: string;
+  label: string;
+  status: 'done' | 'running' | 'pending' | 'skipped';
+}
+
+export interface SaleEquivalentProgress {
+  current: string;
+  completed: string[];
+  steps: SaleEquivalentProgressStep[];
+  web_available: boolean;
+  web_disabled_this_turn: boolean;
+}
+
+type SaleEquivalentStep =
+  | { kind: 'record'; exchange: SaleEquivalentToolExchange; progress?: SaleEquivalentProgress }
+  | { kind: 'search'; call: SaleEquivalentToolCall; progress?: SaleEquivalentProgress }
+  | { kind: 'final'; results: Array<{ id: number; score: number; suitable: boolean; missing?: string | null; deductions?: string[]; rejection?: 'upgrade' | 'downgrade' | 'not-equivalent' | 'insufficient' | null; comparisons: unknown }>; progress?: SaleEquivalentProgress }
+  | { kind: 'switch_protocol'; progress?: SaleEquivalentProgress }
+  | { kind: 'unavailable'; progress?: SaleEquivalentProgress }
+  | { kind: 'verification_invalid'; reason: string; progress?: SaleEquivalentProgress }
+  | { kind: 'timeout'; progress?: SaleEquivalentProgress };
+
 /**
  * Timeout mỗi request — API Python có endpoint chậm (query contacts quét toàn
  * bảng tin nhắn, đo thực tế 7–20s) nên để dài hơn API NKM mới đủ.
  */
 const REQUEST_TIMEOUT_MS = 60000;
+// A Python step may contain three gateway attempts (each can take ~30s).
+// Do not let NestJS return timeout while the Python request is still running.
+const EQUIVALENT_STEP_TIMEOUT_MS = 240000;
 
 @Injectable()
 export class ZaloPythonApiClient {
@@ -193,6 +230,65 @@ export class ZaloPythonApiClient {
       items: Array.isArray(json?.data) ? json.data : [],
       totalCount: Number(json?.pagination?.total_count ?? 0),
     };
+  }
+
+  async searchEquivalentWeb(query: string, signal: AbortSignal): Promise<string> {
+    const response = await fetch(`${this.baseUrl}/sale-quotes/equivalents/web-search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-master-key': this.masterKey },
+      redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
+      body: JSON.stringify({ query }),
+    });
+    if (!response.ok) throw new Error('Web search unavailable');
+    return JSON.stringify(await response.json());
+  }
+
+  async stepSaleEquivalents(payload: {
+    original: { query: string; catalog: unknown };
+    excluded_codes: string[];
+    history: SaleEquivalentToolExchange[];
+    allow_search: boolean;
+    protocol: 'native' | 'json';
+  }, signal: AbortSignal): Promise<SaleEquivalentStep> {
+    if (!this.masterKey.trim()) {
+      throw new ServiceUnavailableException('Chưa cấu hình MASTER_KEY cho API Python');
+    }
+
+    const res = await fetch(`${this.baseUrl}/sale-quotes/equivalents/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-master-key': this.masterKey,
+      },
+      redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(EQUIVALENT_STEP_TIMEOUT_MS)]),
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      throw new ServiceUnavailableException(`API Python trả HTTP ${res.status} khi đánh giá sản phẩm tương đương`);
+    }
+    const step = await res.json();
+    const progress = step?.progress as SaleEquivalentProgress | undefined;
+    if (step?.kind === 'record' &&
+      (step.exchange?.name === 'read_web_page' || step.exchange?.name === 'finish_verification' ||
+        step.exchange?.name === 'extract_product_profiles') &&
+      typeof step.exchange.id === 'string' && typeof step.exchange.arguments === 'string' &&
+      typeof step.exchange.output === 'string') {
+      return { kind: 'record', exchange: step.exchange, progress };
+    }
+    if (step?.kind === 'search' && typeof step.call?.id === 'string' &&
+      (step.call.name === 'search_s1_products' || step.call.name === 'search_s1_categories' ||
+        step.call.name === 'get_s1_product_details' || step.call.name === 'search_web') &&
+        typeof step.call.arguments === 'string') return { ...step, progress };
+    if (step?.kind === 'verification_invalid' && typeof step.reason === 'string') {
+      return { kind: 'verification_invalid', reason: step.reason, progress };
+    }
+    if (step?.kind === 'switch_protocol' || step?.kind === 'unavailable' || step?.kind === 'timeout') return { kind: step.kind, progress };
+    if (step?.kind === 'final' && Array.isArray(step.results)) {
+      return { kind: 'final', results: step.results.slice(0, 20), progress };
+    }
+    throw new ServiceUnavailableException('Phản hồi đánh giá của API Python không hợp lệ');
   }
 
   /** Tài khoản Zalo theo nhân viên (za.user_id) — tối đa 200 dòng/lần. */
