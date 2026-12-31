@@ -17,7 +17,7 @@ import { Permission } from '../common/guards/permission.decorator';
 import { NkmMappingService } from './nkm-mapping.service';
 import { NkmSyncService } from './nkm-sync.service';
 import { SyncAlertService } from '../sync-alerts/sync-alert.service';
-import { vnToday } from './vn-date';
+import { shiftDateStr, vnToday } from './vn-date';
 
 /**
  * API quản trị bảng tra mã + đồng bộ NKM.
@@ -149,6 +149,95 @@ export class NkmMappingController {
         finishedAt: new Date(),
         error,
         detail: { year: year ?? null, force: force === 'true' },
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Đồng bộ thủ công các ngày doanh thu còn hụt (tối đa 5 ngày mới nhất mỗi
+   * lượt để tránh treo request quá lâu; cấu hình CUSTOMER_NKM_BACKFILL_MAX_DAYS).
+   */
+  @Post('sync-missing')
+  @Permission('khach-hang', 'import')
+  @HttpCode(HttpStatus.OK)
+  async syncMissing() {
+    const jobKey = 'nkm.revenue.backfill.manual';
+    const jobName = 'Đồng bộ bù ngày doanh thu NKM còn hụt (thủ công)';
+    const startedAt = new Date();
+    const today = vnToday();
+    const yesterday = shiftDateStr(today, -1);
+    const from = shiftDateStr(yesterday, -29);
+    const refKey = `${from}..${yesterday}`;
+    try {
+      const missing = await this.sync.findMissingDays(from, yesterday);
+      const rawMax = process.env.CUSTOMER_NKM_BACKFILL_MAX_DAYS;
+      const parsedMax = rawMax === undefined || rawMax === '' ? 5 : Number(rawMax);
+      const maxDays = Number.isFinite(parsedMax)
+        ? Math.max(0, Math.floor(parsedMax))
+        : 5;
+      const days = maxDays > 0 ? missing.slice(-maxDays) : missing;
+      const skipped = missing.length - days.length;
+      const results: Array<{
+        day: string;
+        sales: number;
+        rows: number;
+        failed: number;
+      }> = [];
+      const failedDetails: Array<{
+        day: string;
+        slpCode: number;
+        saleLabel: string;
+        error: string;
+      }> = [];
+      for (const day of days) {
+        const result = await this.sync.syncRevenueDay(day);
+        results.push({
+          day,
+          sales: result.sales,
+          rows: result.rows,
+          failed: result.failed,
+        });
+        failedDetails.push(
+          ...result.failedDetails.map((item) => ({ day, ...item })),
+        );
+      }
+      if (failedDetails.length > 0 || skipped > 0) {
+        await this.alerts.reportFailure({
+          jobKey,
+          jobName,
+          refKey,
+          startedAt,
+          finishedAt: new Date(),
+          error: new Error(
+            `Đồng bộ bù ${results.length} ngày: ${failedDetails.length} lượt sale lỗi` +
+              (skipped > 0 ? `; còn ${skipped} ngày hụt chưa xử lý` : ''),
+          ),
+          detail: {
+            days: results,
+            skipped,
+            failures: failedDetails.slice(0, 150),
+          },
+        });
+      } else {
+        await this.alerts.reportSuccess({ jobKey, jobName, refKey }, startedAt);
+      }
+      return {
+        missing: missing.length,
+        synced: results.length,
+        skipped,
+        results,
+        failed: failedDetails.length,
+      };
+    } catch (error) {
+      await this.alerts.reportFailure({
+        jobKey,
+        jobName,
+        refKey,
+        startedAt,
+        finishedAt: new Date(),
+        error,
+        detail: { from, to: yesterday },
       });
       throw error;
     }

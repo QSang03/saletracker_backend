@@ -16,6 +16,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminAuthGuard } from '../common/guards/admin-auth.guard';
 import { WebhookAuthGuard } from '../common/guards/webhook-auth.guard';
 import { SyncAlertService } from './sync-alert.service';
+import { SyncHealthCronjob } from './sync-health.cronjob';
 
 @Controller('internal/sync-alerts')
 export class SyncAlertInternalController {
@@ -60,7 +61,17 @@ export class SyncAlertInternalController {
 @Controller('sync-alerts')
 @UseGuards(JwtAuthGuard, AdminAuthGuard)
 export class SyncAlertAdminController {
-  constructor(private readonly alerts: SyncAlertService) {}
+  constructor(
+    private readonly alerts: SyncAlertService,
+    private readonly health: SyncHealthCronjob,
+  ) {}
+
+  @Post('health-check')
+  @HttpCode(HttpStatus.OK)
+  async runHealthCheck() {
+    await this.health.checkAll();
+    return { ok: true, message: 'Đã chạy kiểm tra sức khỏe dữ liệu' };
+  }
 
   @Get()
   list(
