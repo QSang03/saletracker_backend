@@ -175,11 +175,15 @@ export class NkmApiClient {
 
   // ---------------------------------------------------------------- gọi API
 
-  private async requestJson(url: string, label: string): Promise<any> {
+  private async requestJson(
+    url: string,
+    label: string,
+    timeoutMs: number = REQUEST_TIMEOUT_MS,
+  ): Promise<any> {
     let res: Response;
     try {
       res = await fetch(url, {
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error: any) {
       throw new ServiceUnavailableException(
@@ -277,9 +281,15 @@ export class NkmApiClient {
     params.set('data', 'nkm');
     params.set('access_scarest', await this.accessScarest());
     params.set('year', String(year));
+    const configuredTimeout = Number(process.env.NKM_QUARTER_TIMEOUT_MS);
+    const timeoutMs =
+      Number.isFinite(configuredTimeout) && configuredTimeout > 0
+        ? configuredTimeout
+        : 120_000;
     const payload: unknown = await this.requestJson(
       `${base}?${params.toString()}`,
       `chỉ tiêu quý ${year}`,
+      timeoutMs,
     );
     return this.rows(payload)
       .map((row) => ({

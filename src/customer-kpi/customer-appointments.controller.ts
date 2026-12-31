@@ -15,6 +15,8 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { Permission } from '../common/guards/permission.decorator';
 import { CustomerAppointmentsService } from './customer-appointments.service';
+import { SyncAlertService } from '../sync-alerts/sync-alert.service';
+import { vnToday } from './vn-date';
 
 export class AppointmentQueryDto {
   @IsString() from: string;
@@ -45,7 +47,10 @@ export class AppointmentQueryDto {
 @Controller('customer-appointments')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class CustomerAppointmentsController {
-  constructor(private readonly appointments: CustomerAppointmentsService) {}
+  constructor(
+    private readonly appointments: CustomerAppointmentsService,
+    private readonly alerts: SyncAlertService,
+  ) {}
 
   @Get()
   @Permission('khach-hang', 'read')
@@ -61,8 +66,26 @@ export class CustomerAppointmentsController {
 
   @Post('sync')
   @Permission('khach-hang', 'import')
-  sync() {
-    return this.appointments.sync();
+  async sync() {
+    const startedAt = new Date();
+    const jobKey = 'appointments.sync.manual';
+    const jobName = 'Đồng bộ lịch hẹn khách hàng (thủ công)';
+    const refKey = vnToday();
+    try {
+      const result = await this.appointments.sync();
+      await this.alerts.reportSuccess({ jobKey, jobName, refKey }, startedAt);
+      return result;
+    } catch (error) {
+      await this.alerts.reportFailure({
+        jobKey,
+        jobName,
+        refKey,
+        startedAt,
+        finishedAt: new Date(),
+        error,
+      });
+      throw error;
+    }
   }
 
   @Get(':id')

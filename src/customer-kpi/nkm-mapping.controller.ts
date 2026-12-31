@@ -16,6 +16,8 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { Permission } from '../common/guards/permission.decorator';
 import { NkmMappingService } from './nkm-mapping.service';
 import { NkmSyncService } from './nkm-sync.service';
+import { SyncAlertService } from '../sync-alerts/sync-alert.service';
+import { vnToday } from './vn-date';
 
 /**
  * API quản trị bảng tra mã + đồng bộ NKM.
@@ -30,6 +32,7 @@ export class NkmMappingController {
   constructor(
     private readonly mapping: NkmMappingService,
     private readonly sync: NkmSyncService,
+    private readonly alerts: SyncAlertService,
   ) {}
 
   /** Nạp/cập nhật bảng tra mã từ file Excel của lead. */
@@ -72,25 +75,83 @@ export class NkmMappingController {
   @Post('sync-revenue')
   @Permission('khach-hang', 'import')
   @HttpCode(HttpStatus.OK)
-  syncRevenue(@Query('day') day: string | undefined) {
+  async syncRevenue(@Query('day') day: string | undefined) {
     if (day !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
       throw new BadRequestException('day phải có dạng YYYY-MM-DD');
     }
-    return this.sync.syncRevenueDay(day);
+    const jobKey = 'nkm.revenue.manual';
+    const jobName = 'Đồng bộ doanh thu NKM thủ công';
+    const refKey = day ?? vnToday();
+    const startedAt = new Date();
+    try {
+      const result = await this.sync.syncRevenueDay(day);
+      if (result.failed > 0) {
+        await this.alerts.reportFailure({
+          jobKey,
+          jobName,
+          refKey,
+          startedAt,
+          finishedAt: new Date(),
+          error: new Error(
+            `${result.failed}/${result.sales} sale lỗi đồng bộ doanh thu ngày ${result.day}`,
+          ),
+          detail: {
+            day: result.day,
+            sales: result.sales,
+            rows: result.rows,
+            failed: result.failed,
+            failures: result.failedDetails.slice(0, 150),
+          },
+        });
+      } else {
+        await this.alerts.reportSuccess({ jobKey, jobName, refKey }, startedAt);
+      }
+      return result;
+    } catch (error) {
+      await this.alerts.reportFailure({
+        jobKey,
+        jobName,
+        refKey,
+        startedAt,
+        finishedAt: new Date(),
+        error,
+        detail: { day: day ?? null },
+      });
+      throw error;
+    }
   }
 
   /** Chốt chỉ tiêu quý. Mặc định năm tài chính hiện tại, `force` bỏ qua cache. */
   @Post('sync-quarter')
   @Permission('khach-hang', 'import')
   @HttpCode(HttpStatus.OK)
-  syncQuarter(
+  async syncQuarter(
     @Query('year') year: string | undefined,
     @Query('force') force: string | undefined,
   ) {
-    return this.sync.syncQuarterTargets({
-      year: year ? Number(year) : undefined,
-      force: force === 'true',
-    });
+    const jobKey = 'nkm.quarter_target.manual';
+    const jobName = 'Đồng bộ chỉ tiêu quý NKM thủ công';
+    const refKey = vnToday().slice(0, 7);
+    const startedAt = new Date();
+    try {
+      const result = await this.sync.syncQuarterTargets({
+        year: year ? Number(year) : undefined,
+        force: force === 'true',
+      });
+      await this.alerts.reportSuccess({ jobKey, jobName, refKey }, startedAt);
+      return result;
+    } catch (error) {
+      await this.alerts.reportFailure({
+        jobKey,
+        jobName,
+        refKey,
+        startedAt,
+        finishedAt: new Date(),
+        error,
+        detail: { year: year ?? null, force: force === 'true' },
+      });
+      throw error;
+    }
   }
 
   /**

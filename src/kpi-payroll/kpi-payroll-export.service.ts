@@ -14,6 +14,40 @@ import {
   normalizeFormulaString,
 } from './kpi-payroll-formula.engine';
 
+const VN_TZ = 'Asia/Ho_Chi_Minh';
+
+function fmtDateTime(value: string | null | undefined): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat('vi-VN', {
+    timeZone: VN_TZ,
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(date);
+}
+
+function fmtDate(value: string | null | undefined): string {
+  if (!value) return '—';
+  const date = new Date(
+    value.length <= 10 ? `${value}T00:00:00+07:00` : value,
+  );
+  if (!Number.isFinite(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat('vi-VN', {
+    timeZone: VN_TZ,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(date);
+}
+
+function snapshotLabel(
+  lastSyncedAt: string | null | undefined,
+  latestRevenueDate: string | null | undefined,
+): string {
+  return `Đồng bộ lúc: ${fmtDateTime(lastSyncedAt)} | Dữ liệu thực tế đến: ${fmtDate(latestRevenueDate)}`;
+}
+
 @Injectable()
 export class KpiPayrollExportService {
   /**
@@ -35,7 +69,7 @@ export class KpiPayrollExportService {
       ws,
       sheet.columns.length,
       `KPI ${sheet.periodMonth} (${sheet.quarterLabel}) | BẢNG LƯƠNG KPI`,
-      'Ô xanh: nhập liệu | Ô trắng: công thức | Kết quả lương hiển thị đầy đủ.',
+      `Ô xanh: nhập liệu | Ô trắng: công thức | Kết quả lương hiển thị đầy đủ. | ${snapshotLabel(sheet.lastSyncedAt, sheet.latestRevenueDate)}`,
     );
 
     this.writeHeaderRow(ws, sheet.columns);
@@ -95,7 +129,7 @@ export class KpiPayrollExportService {
       wsMain,
       data.columns.length,
       `KPI ${data.periodMonth} (${data.quarterLabel}) | BẢNG LƯƠNG KPI CÁ NHÂN`,
-      `Nhân viên: ${data.row?.employeeCode ?? ''} - ${data.row?.fullName ?? ''}`,
+      `Nhân viên: ${data.row?.employeeCode ?? ''} - ${data.row?.fullName ?? ''} | ${snapshotLabel(data.lastSyncedAt, data.latestRevenueDate)}`,
     );
 
     this.writeHeaderRow(wsMain, data.columns);

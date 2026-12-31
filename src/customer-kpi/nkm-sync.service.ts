@@ -65,6 +65,12 @@ export class NkmSyncService {
     rows: number;
     failed: number;
     provisional: boolean;
+    failedDetails: Array<{
+      slpCode: number;
+      saleLabel: string;
+      error: string;
+      stack?: string;
+    }>;
   }> {
     const target = day ?? vnToday();
     const sales = await this.mapping.listSales();
@@ -77,22 +83,54 @@ export class NkmSyncService {
     const provisional = target === vnToday();
     const rows: Array<Record<string, unknown>> = [];
     let failed = 0;
+    const failedDetails: Array<{
+      slpCode: number;
+      saleLabel: string;
+      error: string;
+      stack?: string;
+    }> = [];
+    const retries = Math.max(
+      0,
+      Math.min(5, Number(process.env.CUSTOMER_NKM_SALE_RETRIES ?? 1) || 0),
+    );
 
     for (const sale of sales) {
-      try {
-        const apiRows = await this.api.getRevenue({
-          from: target,
-          to: target,
-          slpCode: sale.slp_code,
-          grpId,
-        });
-        rows.push(
-          ...this.aggregateRows(sale.slp_code, target, apiRows, provisional),
-        );
-      } catch (error: any) {
+      let lastError: any = null;
+      for (let attempt = 0; attempt <= retries; attempt += 1) {
+        try {
+          const apiRows = await this.api.getRevenue({
+            from: target,
+            to: target,
+            slpCode: sale.slp_code,
+            grpId,
+          });
+          rows.push(
+            ...this.aggregateRows(sale.slp_code, target, apiRows, provisional),
+          );
+          lastError = null;
+          break;
+        } catch (error: any) {
+          lastError = error;
+          if (attempt < retries) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+        }
+      }
+      if (lastError) {
         failed += 1;
+        const errorMessage = String(
+          lastError?.message ?? lastError ?? 'Unknown error',
+        );
+        failedDetails.push({
+          slpCode: sale.slp_code,
+          saleLabel: sale.sale_label,
+          error: errorMessage,
+          stack: lastError?.stack
+            ? String(lastError.stack).slice(0, 2000)
+            : undefined,
+        });
         this.logger.warn(
-          `Đồng bộ doanh thu ${target} — sale ${sale.sale_label} (slpCode=${sale.slp_code}) thất bại: ${error?.message}`,
+          `Đồng bộ doanh thu ${target} — sale ${sale.sale_label} (slpCode=${sale.slp_code}) thất bại sau ${retries + 1} lần: ${errorMessage}`,
         );
       }
     }
@@ -115,9 +153,18 @@ export class NkmSyncService {
         sales: sales.length,
         rows: rows.length,
         failed,
+        failed_details_json: failedDetails.length > 0 ? failedDetails : null,
         provisional,
       })
-      .orUpdate({ overwrite: ['sales', 'rows', 'failed', 'provisional'] })
+      .orUpdate({
+        overwrite: [
+          'sales',
+          'rows',
+          'failed',
+          'failed_details_json',
+          'provisional',
+        ],
+      })
       .execute();
     return {
       day: target,
@@ -125,6 +172,7 @@ export class NkmSyncService {
       rows: rows.length,
       failed,
       provisional,
+      failedDetails,
     };
   }
 
@@ -294,7 +342,28 @@ export class NkmSyncService {
       }
     }
 
-    const apiRows = await this.api.getQuarterTargets(year);
+    let apiRows: Awaited<ReturnType<NkmApiClient['getQuarterTargets']>> = [];
+    let lastError: any = null;
+    const attempts = Math.max(
+      1,
+      Math.min(5, Number(process.env.NKM_QUARTER_SYNC_ATTEMPTS ?? 2) || 2),
+    );
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        apiRows = await this.api.getQuarterTargets(year);
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempt < attempts) {
+          this.logger.warn(
+            `Đồng bộ chỉ tiêu quý ${year} lần ${attempt}/${attempts} lỗi, thử lại: ${(error as any)?.message}`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+      }
+    }
+    if (lastError) throw lastError;
     const byEmployeeCode = new Map<string, NkmSaleMap>();
     for (const sale of await this.mapping.listSales()) {
       byEmployeeCode.set(sale.employee_code, sale);

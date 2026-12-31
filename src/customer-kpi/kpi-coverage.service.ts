@@ -48,6 +48,7 @@ import {
 } from './kpi-mask.helper';
 import { KpiRevenueViewService } from './kpi-revenue-view.service';
 import { shiftDateStr, vnToday } from './vn-date';
+import { isSaleTargetStale } from './s1-freshness';
 
 const DEFAULT_COVERAGE_RATE = 60;
 const COVERAGE_RATE_CONFIG = 'kpi_monthly_coverage_rate';
@@ -296,6 +297,7 @@ export class KpiCoverageService {
       targetValue: number;
       actualValue: number;
       hasTarget: boolean;
+      actualValueStale: boolean;
     }>
   > {
     const slpCodes = [
@@ -316,6 +318,7 @@ export class KpiCoverageService {
       let targetValue = 0;
       let actualValue = 0;
       let missing = mapping.slpCodes.length === 0;
+      let actualValueStale = false;
       for (const slpCode of mapping.slpCodes) {
         const row = bySlp.get(slpCode);
         if (!row) {
@@ -323,12 +326,14 @@ export class KpiCoverageService {
           continue;
         }
         targetValue += Number(row.target_value) || 0;
+        if (isSaleTargetStale(row.updated_at)) actualValueStale = true;
         actualValue += Number(row.actual_value) || 0;
       }
       return {
         saleId: mapping.saleId,
         targetValue: round2(targetValue),
         actualValue: round2(actualValue),
+        actualValueStale: !missing && actualValueStale,
         // Một sale nhiều slpCode: chỉ coi là có target khi ĐỦ tất cả các mã,
         // tránh cộng thiếu rồi kết luận trượt oan.
         hasTarget: !missing,

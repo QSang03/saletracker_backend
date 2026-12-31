@@ -36,6 +36,7 @@ import { SalaryLevelEntry } from './kpi-payroll.types';
 import { SaleKpiProfile } from './entities/sale-kpi-profile.entity';
 import { KpiPayrollSheet } from './entities/kpi-payroll-sheet.entity';
 import { KpiPayrollRow } from './entities/kpi-payroll-row.entity';
+import { isSaleTargetStale } from '../customer-kpi/s1-freshness';
 
 export interface SyncedSaleRowData {
   saleId: number;
@@ -346,15 +347,26 @@ export class KpiPayrollSyncService {
         actualDsMonth += monthByCustomer.get(code)?.lineTotal ?? 0;
       }
 
-      const quarterByCustomer = new Map<string, { quantity: number }>();
+      const quarterByCustomer = new Map<
+        string,
+        { quantity: number; lineTotal: number }
+      >();
       for (const slp of slps) {
         const qMap = quarterRevIndex.get(slp);
         if (!qMap) continue;
         for (const [code, agg] of qMap.entries()) {
-          const prev = quarterByCustomer.get(code) ?? { quantity: 0 };
+          const prev = quarterByCustomer.get(code) ?? {
+            quantity: 0,
+            lineTotal: 0,
+          };
           prev.quantity += agg.quantity;
+          prev.lineTotal += agg.lineTotal;
           quarterByCustomer.set(code, prev);
         }
+      }
+      let assignedQuarterRevenue = 0;
+      for (const code of assignedCodes) {
+        assignedQuarterRevenue += quarterByCustomer.get(code)?.lineTotal ?? 0;
       }
 
       // Partition customer_codes strictly (KEY takes precedence if a code appears twice)
@@ -413,13 +425,23 @@ export class KpiPayrollSyncService {
       let targetDsQuarter = 0;
       let actualDsQuarter = 0;
       let hasQuarterTarget = false;
+      let hasStaleS1 = false;
       for (const slp of slps) {
         const row = quarterTargetBySlp.get(slp);
         if (row) {
           hasQuarterTarget = true;
           targetDsQuarter += Number(row.target_value) || 0;
-          actualDsQuarter += Number(row.actual_value) || 0;
+          if (isSaleTargetStale(row.updated_at)) {
+            hasStaleS1 = true;
+          } else {
+            actualDsQuarter += Number(row.actual_value) || 0;
+          }
         }
+      }
+      // S1 quá cũ (API quý không cập nhật) → fallback sang doanh thu ngày của
+      // khách được phân công, tránh chốt quý bằng số S1 đứng yên.
+      if (hasQuarterTarget && hasStaleS1) {
+        actualDsQuarter = assignedQuarterRevenue;
       }
 
       const autoLevel =

@@ -28,11 +28,15 @@ import {
   validateAppointmentReport,
 } from './appointment-policy';
 import { shiftDateStr, vnToday } from './vn-date';
+import { SyncAlertService } from '../sync-alerts/sync-alert.service';
 
 @Injectable()
 export class CustomerAppointmentsService implements OnModuleInit {
   private readonly logger = new Logger(CustomerAppointmentsService.name);
-  constructor(private readonly db: DataSource) {}
+  constructor(
+    private readonly db: DataSource,
+    private readonly alerts: SyncAlertService,
+  ) {}
 
   async onModuleInit() {
     // Retire the legacy setting; historical messages remain read-only evidence.
@@ -44,12 +48,29 @@ export class CustomerAppointmentsService implements OnModuleInit {
   @Cron('0 */5 * * * *', { timeZone: 'Asia/Ho_Chi_Minh' })
   async scheduledSync() {
     if (process.env.CUSTOMER_APPOINTMENTS_ENABLED !== 'true') return;
+    const startedAt = new Date();
     try {
       await this.sync();
-    } catch {
+      await this.alerts.reportSuccess(
+        {
+          jobKey: 'appointments.sync',
+          jobName: 'Đồng bộ lịch hẹn khách hàng',
+          refKey: vnToday(),
+        },
+        startedAt,
+      );
+    } catch (error) {
       // sync() đã log chi tiết (message + cause + stack) và ghi
-      // customer_appointment_sync_state; ở đây chỉ cần không ném tiếp để cron
-      // không bị dừng.
+      // customer_appointment_sync_state; ở đây ghi thêm log cảnh báo tập trung
+      // và không ném tiếp để cron không bị dừng.
+      await this.alerts.reportFailure({
+        jobKey: 'appointments.sync',
+        jobName: 'Đồng bộ lịch hẹn khách hàng',
+        refKey: vnToday(),
+        startedAt,
+        finishedAt: new Date(),
+        error,
+      });
     }
   }
 

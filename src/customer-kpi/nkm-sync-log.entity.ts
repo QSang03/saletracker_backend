@@ -37,6 +37,17 @@ export class NkmSyncLog {
   @Column({ type: 'int', default: 0 })
   failed: number;
 
+  /** Chi tiết từng sale lỗi: [{ slpCode, saleLabel, error, stack? }]. */
+  @Column({ type: 'json', nullable: true })
+  failed_details_json:
+    | Array<{
+        slpCode: number;
+        saleLabel: string;
+        error: string;
+        stack?: string;
+      }>
+    | null;
+
   /** Số liệu của ngày hôm nay (SAP còn nạp dở) chưa chốt. */
   @Column({ type: 'boolean', default: false })
   provisional: boolean;

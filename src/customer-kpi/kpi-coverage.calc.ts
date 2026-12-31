@@ -63,6 +63,8 @@ export interface QuarterTargetInput {
   /** `sale_revenue_target.actual_value` — số S1 tự tính. */
   actualValue: number;
   hasTarget: boolean;
+  /** `updated_at` của S1 quá cũ → fallback doanh thu ngày. */
+  actualValueStale?: boolean;
 }
 
 export interface QuarterSettlementResult {
@@ -335,15 +337,29 @@ export function computeQuarterSettlement(
     const coveredKey = coveredCodes.length;
     const keyCoverageRate = nKey > 0 ? round2((coveredKey / nKey) * 100) : 0;
 
-    const dailyTotal = [...revenue.values()].reduce(
-      (total, item) => total + item.lineTotal,
-      0,
-    );
+    const dailyTotal = [
+      ...assignments,
+    ]
+      .filter((row) => Number(row.saleId) === Number(mapping.saleId))
+      .reduce((codes, row) => {
+        const code = normalizeCode(row.customerCode);
+        if (code) codes.add(code);
+        return codes;
+      }, new Set<string>());
+    let assignedDailyTotal = 0;
+    for (const [code, item] of revenue) {
+      if (dailyTotal.has(code)) assignedDailyTotal += item.lineTotal;
+    }
+    const s1Stale = Boolean(target.actualValueStale);
     let actualRevenue = Number(target.actualValue) || 0;
     let revenueSource = 's1_quarter_api';
-    if (target.hasTarget && actualRevenue === 0 && dailyTotal > 0) {
-      actualRevenue = round2(dailyTotal);
-      revenueSource = 'daily_fallback';
+    if (
+      target.hasTarget &&
+      (s1Stale || actualRevenue === 0) &&
+      assignedDailyTotal > 0
+    ) {
+      actualRevenue = round2(assignedDailyTotal);
+      revenueSource = s1Stale ? 'daily_fallback_stale_s1' : 'daily_fallback';
     }
 
     let status: KpiQuarterStatus;

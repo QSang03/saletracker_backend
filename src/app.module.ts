@@ -52,6 +52,7 @@ import { SalaryLevelsModule } from './salary_levels/salary_levels.module';
 import { KpiPayrollModule } from './kpi-payroll/kpi-payroll.module';
 
 import { NucMonitorModule } from './zalo-nuc-monitor/nuc-monitor.module';
+import { SyncAlertsModule } from './sync-alerts/sync-alert.module';
 
 @Module({
   imports: [
@@ -63,6 +64,7 @@ import { NucMonitorModule } from './zalo-nuc-monitor/nuc-monitor.module';
       envFilePath: '.env',
     }),
     TypeOrmModule.forRoot(typeOrmConfig),
+    SyncAlertsModule,
     MulterModule.register({
       dest: './uploads',
     }),

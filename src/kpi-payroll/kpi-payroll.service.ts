@@ -36,10 +36,12 @@ import {
   KpiPayrollParam,
   KpiPayrollRowDto,
   KpiPayrollSheetResponse,
+  PayrollFormulaErrorItem,
   PayrollRowInput,
   SalaryLevelEntry,
   normalizeColumnsWithLetters,
 } from './kpi-payroll.types';
+import { SyncAlertService } from '../sync-alerts/sync-alert.service';
 import {
   evaluatePayrollSheet,
   validateTemplateConfig,
@@ -102,6 +104,7 @@ export class KpiPayrollService {
     private readonly userRepo: Repository<User>,
     private readonly salaryLevelsService: SalaryLevelsService,
     private readonly syncService: KpiPayrollSyncService,
+    private readonly alerts: SyncAlertService,
   ) {}
 
   // ---------------------------------------------------------------- helpers
@@ -335,6 +338,10 @@ export class KpiPayrollService {
     snapshot: KpiPayrollTemplateSnapshot,
     salaryLevels: SalaryLevelEntry[],
   ): Promise<KpiPayrollSheetResponse> {
+    // Kỳ đã chốt: chỉ trả lại đúng số đã lưu, KHÔNG tính lại/ghi đè.
+    if (sheet.status === KpiPayrollSheetStatus.FINALIZED) {
+      return this.buildFinalizedSheetDto(sheet, rows, snapshot, salaryLevels);
+    }
     const columns = normalizeColumnsWithLetters(snapshot.columns);
     const params = this.enrichParamsWithSyncNotes(snapshot.params);
 
@@ -423,6 +430,103 @@ export class KpiPayrollService {
       rows: rowDtos,
       totals: evalResult.totals,
       formulaErrors: evalResult.formulaErrors,
+      maskedColumnKeys: [],
+      privacyMode: 'full_unmasked',
+      lastSyncedAt: sheet.last_synced_at
+        ? sheet.last_synced_at.toISOString()
+        : null,
+      latestRevenueDate,
+      finalizedAt: sheet.finalized_at
+        ? sheet.finalized_at.toISOString()
+        : null,
+      finalizedBy: sheet.finalized_by ?? null,
+    };
+  }
+
+  /**
+   * DTO cho kỳ đã chốt — đọc lại computed_values đã lưu, không chạy lại công
+   * thức và không ghi DB (tránh số liệu đã chốt bị thay đổi khi engine đổi).
+   */
+  private async buildFinalizedSheetDto(
+    sheet: KpiPayrollSheet,
+    rows: KpiPayrollRow[],
+    snapshot: KpiPayrollTemplateSnapshot,
+    salaryLevels: SalaryLevelEntry[],
+  ): Promise<KpiPayrollSheetResponse> {
+    const columns = normalizeColumnsWithLetters(snapshot.columns);
+    const params = this.enrichParamsWithSyncNotes(snapshot.params);
+    const qMeta = this.getQuarterMeta(sheet.period_month);
+    const rowDtos: KpiPayrollRowDto[] = rows.map((r, idx) => ({
+      id: r.id,
+      saleId: r.sale_id,
+      rowNumber: DATA_START_ROW + idx,
+      employeeCode: r.employee_code,
+      fullName: r.full_name,
+      teamName: r.team_name,
+      autoLevel: r.auto_level,
+      levelIsOverridden: r.level_is_overridden,
+      levelOverrideNote: r.level_override_note,
+      syncedInputs: r.synced_inputs_json ?? {},
+      manualInputs: r.manual_inputs_json ?? {},
+      cellFormulaOverrides: r.cell_formula_overrides_json ?? {},
+      computedValues: r.computed_values_json ?? {},
+      appliedFormulas: r.applied_formulas_json ?? {},
+      formulaErrors: r.formula_errors_json ?? {},
+      syncedAt: r.synced_at ? r.synced_at.toISOString() : null,
+    }));
+
+    const totals: Record<string, number | null> = {};
+    for (const col of columns) {
+      if (!col.summable) continue;
+      let sum = 0;
+      for (const row of rowDtos) {
+        const value = row.computedValues[col.key];
+        const num =
+          typeof value === 'number'
+            ? value
+            : typeof value === 'string' && value.trim() !== ''
+              ? Number(value)
+              : NaN;
+        if (Number.isFinite(num)) sum += num;
+      }
+      totals[col.key] = sum;
+    }
+
+    const letterByKey = new Map(columns.map((col) => [col.key, col.colLetter]));
+    const formulaErrors: PayrollFormulaErrorItem[] = [];
+    for (const row of rowDtos) {
+      for (const [key, error] of Object.entries(row.formulaErrors ?? {})) {
+        formulaErrors.push({
+          rowNumber: row.rowNumber,
+          colKey: key,
+          colLetter: letterByKey.get(key) ?? key,
+          error: String(error),
+        });
+      }
+    }
+
+    const latestRevenueDate = await this.syncService.loadLatestRevenueDate(
+      sheet.period_month,
+    );
+
+    return {
+      id: sheet.id,
+      periodMonth: sheet.period_month,
+      fiscalYear: sheet.fiscal_year,
+      quarter: sheet.quarter,
+      quarterLabel: qMeta.quarterLabel,
+      isQuarterSettlement: sheet.is_quarter_settlement,
+      status: sheet.status,
+      templateId: snapshot.templateId,
+      templateName: snapshot.templateName,
+      salaryLevelSetId: snapshot.salaryLevelSetId,
+      salaryLevelSetName: snapshot.salaryLevelSetName,
+      params,
+      columns,
+      salaryLevels,
+      rows: rowDtos,
+      totals,
+      formulaErrors,
       maskedColumnKeys: [],
       privacyMode: 'full_unmasked',
       lastSyncedAt: sheet.last_synced_at
@@ -912,6 +1016,19 @@ export class KpiPayrollService {
 
   async syncAdminSheet(period?: string): Promise<KpiPayrollSheetResponse> {
     const periodMonth = this.normalizePeriod(period);
+    return this.alerts.runSync(
+      {
+        jobKey: 'kpi_payroll.sync',
+        jobName: 'Đồng bộ bảng lương KPI',
+        refKey: periodMonth,
+      },
+      () => this.syncAdminSheetInternal(periodMonth),
+    );
+  }
+
+  private async syncAdminSheetInternal(
+    periodMonth: string,
+  ): Promise<KpiPayrollSheetResponse> {
     const sheet = await this.getOrCreateSheetEntity(periodMonth);
     if (sheet.status === KpiPayrollSheetStatus.FINALIZED) {
       throw new BadRequestException(
@@ -1722,10 +1839,35 @@ export class KpiPayrollService {
   }
 
   /**
-   * Tự đồng bộ tất cả bảng lương kỳ đang DRAFT đã tồn tại (không tạo sheet
-   * mới, không đụng kỳ đã chốt). Dùng cho cron 00:00 và 12:00 hằng ngày.
+   * Tự đồng bộ các bảng lương kỳ đang DRAFT. Từ 00:00 ngày 1 hằng tháng, tự
+   * tạo bảng lương DRAFT cho kỳ hiện tại nếu chưa có (có thể tắt bằng
+   * KPI_PAYROLL_AUTO_CREATE_SHEET=false). Không đụng kỳ đã chốt.
    */
   async syncDraftSheets(): Promise<void> {
+    const currentPeriod = vnToday().slice(0, 7);
+    if (process.env.KPI_PAYROLL_AUTO_CREATE_SHEET !== 'false') {
+      try {
+        const existingCurrent = await this.sheetRepo.findOne({
+          where: { period_month: currentPeriod },
+        });
+        if (!existingCurrent) {
+          await this.getOrCreateSheetEntity(currentPeriod);
+          this.logger.log(
+            `Đã tự tạo bảng lương kỳ ${currentPeriod} (bản nháp)`,
+          );
+        }
+      } catch (error: any) {
+        this.logger.warn(
+          `Không tạo được bảng lương kỳ ${currentPeriod}: ${error?.message}`,
+        );
+        await this.alerts.reportFailure({
+          jobKey: 'kpi_payroll.auto_create',
+          jobName: 'Tự tạo bảng lương kỳ mới',
+          refKey: currentPeriod,
+          error,
+        });
+      }
+    }
     const sheets = await this.sheetRepo.find({
       where: { status: KpiPayrollSheetStatus.DRAFT },
       order: { period_month: 'DESC' },

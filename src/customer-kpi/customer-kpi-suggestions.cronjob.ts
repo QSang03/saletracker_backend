@@ -4,6 +4,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Notification } from '../notifications/notification.entity';
 import { CustomerKpiReportsService } from './customer-kpi-reports.service';
+import { SyncAlertService } from '../sync-alerts/sync-alert.service';
+import { vnToday } from './vn-date';
 
 /**
  * Cron "Mỗi sáng gợi ý cho từng Sale: hôm nay nên liên lạc khách nào"
@@ -26,6 +28,7 @@ export class CustomerSuggestionsCronjob {
     private readonly reportsService: CustomerKpiReportsService,
     @InjectRepository(Notification)
     private readonly notificationRepo: Repository<Notification>,
+    private readonly alerts: SyncAlertService,
   ) {}
 
   @Cron(process.env.CUSTOMER_SUGGESTIONS_CRON || '0 7 * * *', {
@@ -38,6 +41,7 @@ export class CustomerSuggestionsCronjob {
       return;
     }
     this.isRunning = true;
+    const startedAt = new Date();
     try {
       const { date, sales } =
         await this.reportsService.suggestionsForAllSales();
@@ -74,8 +78,24 @@ export class CustomerSuggestionsCronjob {
       this.logger.log(
         `Đã đẩy gợi ý sáng cho ${notified}/${sales.length} sale (ngày ${date})`,
       );
+      await this.alerts.reportSuccess(
+        {
+          jobKey: 'customer_kpi.suggestions',
+          jobName: 'Cron gợi ý KPI buổi sáng',
+          refKey: vnToday(),
+        },
+        startedAt,
+      );
     } catch (error: any) {
       this.logger.error(`Cron gợi ý buổi sáng thất bại: ${error?.message}`);
+      await this.alerts.reportFailure({
+        jobKey: 'customer_kpi.suggestions',
+        jobName: 'Cron gợi ý KPI buổi sáng',
+        refKey: vnToday(),
+        startedAt,
+        finishedAt: new Date(),
+        error,
+      });
     } finally {
       this.isRunning = false;
     }
