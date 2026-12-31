@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -82,6 +83,8 @@ const PROFILE_MAPPED_KEYS = new Set([
 
 @Injectable()
 export class KpiPayrollService {
+  private readonly logger = new Logger(KpiPayrollService.name);
+
   constructor(
     @InjectRepository(KpiFormulaTemplate)
     private readonly templateRepo: Repository<KpiFormulaTemplate>,
@@ -398,6 +401,10 @@ export class KpiPayrollService {
       syncedAt: r.synced_at ? r.synced_at.toISOString() : null,
     }));
 
+    const latestRevenueDate = await this.syncService.loadLatestRevenueDate(
+      sheet.period_month,
+    );
+
     return {
       id: sheet.id,
       periodMonth: sheet.period_month,
@@ -421,6 +428,7 @@ export class KpiPayrollService {
       lastSyncedAt: sheet.last_synced_at
         ? sheet.last_synced_at.toISOString()
         : null,
+      latestRevenueDate,
       finalizedAt: sheet.finalized_at
         ? sheet.finalized_at.toISOString()
         : null,
@@ -536,6 +544,7 @@ export class KpiPayrollService {
     return list.map((tpl) => ({
       ...tpl,
       params_json: this.enrichParamsWithSyncNotes(tpl.params_json),
+      columns_json: normalizeColumnsWithLetters(tpl.columns_json),
     }));
   }
 
@@ -543,6 +552,7 @@ export class KpiPayrollService {
     const tpl = await this.templateRepo.findOne({ where: { id } });
     if (!tpl) throw new NotFoundException('Không tìm thấy bộ công thức KPI');
     tpl.params_json = this.enrichParamsWithSyncNotes(tpl.params_json);
+    tpl.columns_json = normalizeColumnsWithLetters(tpl.columns_json);
     return tpl;
   }
 
@@ -853,6 +863,8 @@ export class KpiPayrollService {
         maskedColumnKeys: [],
         privacyMode: 'full_unmasked',
         lastSyncedAt: null,
+        latestRevenueDate:
+          await this.syncService.loadLatestRevenueDate(periodMonth),
         finalizedAt: null,
         finalizedBy: null,
       };
@@ -1427,6 +1439,8 @@ export class KpiPayrollService {
 
     const periodMonth = this.normalizePeriod(period);
     const qMeta = this.getQuarterMeta(periodMonth);
+    const latestRevenueDate =
+      await this.syncService.loadLatestRevenueDate(periodMonth);
     const sheet = await this.sheetRepo.findOne({
       where: { period_month: periodMonth },
     });
@@ -1451,6 +1465,9 @@ export class KpiPayrollService {
         columns: normalizeColumnsWithLetters(tpl.columns_json),
         salaryLevels: levelsInfo.levels,
         row: null,
+        lastSyncedAt: null,
+        latestRevenueDate,
+        finalizedAt: null,
         privacyMode: 'self_unmasked',
       };
     }
@@ -1485,6 +1502,13 @@ export class KpiPayrollService {
         columns: normalizeColumnsWithLetters(snapshot.columns),
         salaryLevels,
         row: null,
+        lastSyncedAt: sheet.last_synced_at
+          ? sheet.last_synced_at.toISOString()
+          : null,
+        latestRevenueDate,
+        finalizedAt: sheet.finalized_at
+          ? sheet.finalized_at.toISOString()
+          : null,
         privacyMode: 'self_unmasked',
       };
     }
@@ -1514,6 +1538,9 @@ export class KpiPayrollService {
       columns: fullSheet.columns,
       salaryLevels: fullSheet.salaryLevels,
       row: myRowDto,
+      lastSyncedAt: fullSheet.lastSyncedAt,
+      latestRevenueDate: fullSheet.latestRevenueDate,
+      finalizedAt: fullSheet.finalizedAt,
       privacyMode: 'self_unmasked',
     };
   }
@@ -1692,6 +1719,29 @@ export class KpiPayrollService {
     if (!sheet) return;
 
     await this.syncAdminSheet(periodMonth);
+  }
+
+  /**
+   * Tự đồng bộ tất cả bảng lương kỳ đang DRAFT đã tồn tại (không tạo sheet
+   * mới, không đụng kỳ đã chốt). Dùng cho cron 00:00 và 12:00 hằng ngày.
+   */
+  async syncDraftSheets(): Promise<void> {
+    const sheets = await this.sheetRepo.find({
+      where: { status: KpiPayrollSheetStatus.DRAFT },
+      order: { period_month: 'DESC' },
+    });
+    for (const sheet of sheets) {
+      try {
+        await this.syncAdminSheet(sheet.period_month);
+        this.logger.log(
+          `Tự động đồng bộ bảng lương kỳ ${sheet.period_month}`,
+        );
+      } catch (error: any) {
+        this.logger.warn(
+          `Tự động đồng bộ bảng lương kỳ ${sheet.period_month} thất bại: ${error?.message}`,
+        );
+      }
+    }
   }
 }
 

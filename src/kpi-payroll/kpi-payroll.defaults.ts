@@ -3,6 +3,7 @@ import {
   KpiPayrollParam,
   PayrollRowInput,
   SalaryLevelEntry,
+  TARGET_DS_MONTH_COLUMN_LABEL,
   normalizeColumnsWithLetters,
 } from './kpi-payroll.types';
 
@@ -255,7 +256,7 @@ const RAW_DEFAULT_COLUMNS: Omit<KpiPayrollColumn, 'colLetter'>[] = [
   },
   {
     key: 'target_ds_month',
-    label: 'Target DS tháng',
+    label: TARGET_DS_MONTH_COLUMN_LABEL,
     group: 'Level & Cơ bản',
     sourceType: 'formula',
     formulaTemplate:

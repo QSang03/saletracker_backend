@@ -20,6 +20,7 @@ import { KpiSimulationScenario } from './entities/kpi-simulation-scenario.entity
 import { KpiPayrollSyncService } from './kpi-payroll-sync.service';
 import { KpiPayrollExportService } from './kpi-payroll-export.service';
 import { KpiPayrollService } from './kpi-payroll.service';
+import { KpiPayrollCronjob } from './kpi-payroll.cronjob';
 import { KpiPayrollAdminController } from './kpi-payroll-admin.controller';
 import { KpiPayrollSelfController } from './kpi-payroll-self.controller';
 import { KpiPayrollTeamController } from './kpi-payroll-team.controller';
@@ -56,6 +57,7 @@ import { KpiPayrollTeamController } from './kpi-payroll-team.controller';
     KpiPayrollSyncService,
     KpiPayrollExportService,
     KpiPayrollService,
+    KpiPayrollCronjob,
   ],
   exports: [KpiPayrollService],
 })

@@ -163,6 +163,8 @@ export interface KpiPayrollSheetResponse {
   maskedTotalsSummary?: Record<string, MaskedColumnSummary>;
   privacyMode: 'admin_masked' | 'self_unmasked' | 'full_unmasked' | 'sandbox';
   lastSyncedAt: string | null;
+  /** Ngày doanh thu thực tế mới nhất trong kỳ (YYYY-MM-DD) — cảnh báo snapshot cũ. */
+  latestRevenueDate: string | null;
   finalizedAt: string | null;
   finalizedBy: number | null;
 }
@@ -181,6 +183,10 @@ export interface KpiMyPayrollResponse {
   columns: KpiPayrollColumn[];
   salaryLevels: SalaryLevelEntry[];
   row: KpiPayrollRowDto | null;
+  lastSyncedAt: string | null;
+  /** Ngày doanh thu thực tế mới nhất trong kỳ (YYYY-MM-DD). */
+  latestRevenueDate: string | null;
+  finalizedAt: string | null;
   privacyMode: 'self_unmasked';
 }
 
@@ -204,11 +210,21 @@ export function colLetterToIndex(letter: string): number {
   return result - 1;
 }
 
+export const TARGET_DS_MONTH_COLUMN_LABEL = 'Ngưỡng DS tháng (Level)';
+
+/** Nhãn cũ lưu trong template/snapshot trước khi đổi tên cột (migrate khi đọc). */
+const LEGACY_TARGET_DS_MONTH_LABEL = 'Target DS tháng';
+
 export function normalizeColumnsWithLetters(
   columns: Array<Omit<KpiPayrollColumn, 'colLetter'> & { colLetter?: string }>,
 ): KpiPayrollColumn[] {
   return columns.map((col, idx) => ({
     ...col,
+    label:
+      col.key === 'target_ds_month' &&
+      col.label === LEGACY_TARGET_DS_MONTH_LABEL
+        ? TARGET_DS_MONTH_COLUMN_LABEL
+        : col.label,
     colLetter: indexToColLetter(idx),
   }));
 }

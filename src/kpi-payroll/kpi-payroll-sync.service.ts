@@ -318,12 +318,10 @@ export class KpiPayrollSyncService {
         string,
         { quantity: number; lineTotal: number }
       >();
-      let actualDsMonth = 0;
       for (const slp of slps) {
         const mMap = monthRevIndex.get(slp);
         if (!mMap) continue;
         for (const [code, agg] of mMap.entries()) {
-          actualDsMonth += agg.lineTotal;
           const prev = monthByCustomer.get(code) ?? {
             quantity: 0,
             lineTotal: 0,
@@ -332,6 +330,20 @@ export class KpiPayrollSyncService {
           prev.lineTotal += agg.lineTotal;
           monthByCustomer.set(code, prev);
         }
+      }
+
+      // Doanh số thực đạt tháng CHỈ tính trên các khách được PHÂN CÔNG cho
+      // sale — cùng phạm vi với báo cáo tổng quan customer-kpi. Không cộng
+      // doanh số phát sinh dưới slp_code ở mã khách chưa phân công.
+      const assignedCodes = new Set<string>();
+      for (const bucket of saleBuckets) {
+        for (const member of bucket.members) {
+          if (member.customerCode) assignedCodes.add(member.customerCode);
+        }
+      }
+      let actualDsMonth = 0;
+      for (const code of assignedCodes) {
+        actualDsMonth += monthByCustomer.get(code)?.lineTotal ?? 0;
       }
 
       const quarterByCustomer = new Map<string, { quantity: number }>();
@@ -529,6 +541,21 @@ export class KpiPayrollSyncService {
       }
     }
     return index;
+  }
+
+  /**
+   * Ngày doanh thu thực tế mới nhất đã có trong kỳ (YYYY-MM-DD), dùng để
+   * cảnh báo bảng lương đang lưu snapshot cũ hơn dữ liệu thực tế.
+   */
+  async loadLatestRevenueDate(periodMonth: string): Promise<string | null> {
+    const { from, to } = monthDateRange(periodMonth);
+    const row = await this.revenueRepo
+      .createQueryBuilder('r')
+      .select("DATE_FORMAT(MAX(r.stat_date), '%Y-%m-%d')", 'latestDate')
+      .where('r.stat_date >= :from', { from })
+      .andWhere('r.stat_date <= :to', { to })
+      .getRawOne<{ latestDate: string | null }>();
+    return row?.latestDate ? String(row.latestDate).slice(0, 10) : null;
   }
 
   private async loadVisitedGroupCounts(
