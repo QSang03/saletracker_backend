@@ -60,6 +60,23 @@ export class User {
   @Column({ default: false, name: 'is_telesale' })
   isTelesale: boolean;
 
+  /**
+   * Đánh dấu SALE ADMIN: nhân sự này không tính lương theo công thức KPI mà
+   * hưởng lương cố định — admin/quản lý nhập 1 ô `Lương cố định (Sale Admin)`
+   * trực tiếp trên bảng lương.
+   */
+  @Column({ default: false, name: 'is_sale_admin' })
+  isSaleAdmin: boolean;
+
+  /**
+   * Quyền KPI khách hàng do Admin cấp riêng (không cần role admin toàn hệ thống):
+   * được vào danh sách khách hàng KPI, nạp Excel danh sách khách hàng và sửa
+   * dữ liệu khách hàng như admin. Bật/tắt ở nút "Phân quyền nạp Excel KPI"
+   * trên trang danh sách khách hàng (chỉ Admin thấy).
+   */
+  @Column({ default: false, name: 'is_customer_kpi_admin' })
+  isCustomerKpiAdmin: boolean;
+
   @Index()
   @Column({ type: 'varchar', nullable: true, name: 'employee_code' })
   employeeCode?: string | null;

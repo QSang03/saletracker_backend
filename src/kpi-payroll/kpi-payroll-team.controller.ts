@@ -1,7 +1,10 @@
 import {
+  Body,
   Controller,
   Get,
   Param,
+  ParseIntPipe,
+  Patch,
   Req,
   Res,
   UseGuards,
@@ -10,6 +13,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { KpiUser } from '../customer-kpi/kpi-scope.service';
 import { KpiPayrollService } from './kpi-payroll.service';
 import { KpiPayrollExportService } from './kpi-payroll-export.service';
+import { UpdateTeamFixedSalaryDto } from './dto/kpi-payroll.dto';
 
 /**
  * Controller bảng KPI nhân sự CHỈ XEM cho Manager / PM Khách hàng / role View (+ Admin).
@@ -54,5 +58,24 @@ export class KpiPayrollTeamController {
     );
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     res.send(buffer);
+  }
+
+  /**
+   * Admin hoặc Quản lý phòng được nhập/xóa ô Lương cố định cho nhân sự Sale
+   * Admin trong kỳ bảng lương (chỉ kỳ Bản nháp, chỉ đúng phạm vi phòng ban).
+   */
+  @Patch('sheets/:period/rows/:saleId')
+  updateFixedSalary(
+    @Param('period') period: string,
+    @Param('saleId', ParseIntPipe) saleId: number,
+    @Body() dto: UpdateTeamFixedSalaryDto,
+    @Req() req: { user: KpiUser },
+  ) {
+    return this.payrollService.updateTeamFixedSalary(
+      period,
+      saleId,
+      dto.fixedSalary ?? null,
+      req.user,
+    );
   }
 }

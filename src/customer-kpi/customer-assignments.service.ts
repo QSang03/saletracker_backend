@@ -111,10 +111,11 @@ const FILE_CHI_TIET_HEADERS = [
 ];
 
 const isAdmin = (user: any) =>
-  Array.isArray(user?.roles) &&
-  user.roles.some(
-    (r: any) => (typeof r === 'string' ? r : r?.name) === 'admin',
-  );
+  user?.isCustomerKpiAdmin === true ||
+  (Array.isArray(user?.roles) &&
+    user.roles.some(
+      (r: any) => (typeof r === 'string' ? r : r?.name) === 'admin',
+    ));
 
 /**
  * Đọc một id lưu trong JSON (old_data/new_data) — JSON có thể mang số, chuỗi
@@ -1636,6 +1637,7 @@ export class CustomerAssignmentsService {
     );
     const lower = roleNames.map((r) => r.toLowerCase());
     if (
+      user?.isCustomerKpiAdmin === true ||
       lower.includes('admin') ||
       lower.includes('view') ||
       lower.includes('pm-khach-hang')
@@ -1664,6 +1666,8 @@ export class CustomerAssignmentsService {
    * Dùng để chặn lộ phân công của phòng khác khi một sale thuộc nhiều phòng.
    */
   private managerDepartmentSlugs(user: any): string[] | undefined {
+    // Quyền KPI khách hàng được Admin cấp riêng → toàn công ty, không giới hạn phòng ban.
+    if (isAdmin(user)) return undefined;
     const roles = (user?.roles || []).map((r: any) =>
       String(typeof r === 'string' ? r : r?.name || '').toLowerCase(),
     );

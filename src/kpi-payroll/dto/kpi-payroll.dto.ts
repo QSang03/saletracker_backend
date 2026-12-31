@@ -132,6 +132,14 @@ export class UpdatePayrollRowDto {
   saveToProfile?: boolean;
 }
 
+export class UpdateTeamFixedSalaryDto {
+  /** Lương cố định của nhân sự Sale Admin (null = xóa trống). */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  fixedSalary?: number | null;
+}
+
 export class UpdateSheetConfigDto {
   @IsOptional()
   @IsInt()

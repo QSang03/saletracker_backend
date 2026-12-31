@@ -49,6 +49,25 @@ export class PermissionGuard implements CanActivate {
       );
     if (isAdmin) return true;
 
+    // Quyền KPI khách hàng do Admin cấp riêng: được đọc/sửa/nạp Excel danh
+    // sách khách hàng KPI như admin (chỉ trong module khách hàng, không phải
+    // admin toàn hệ thống).
+    const CUSTOMER_KPI_ACTIONS = [
+      'read',
+      'create',
+      'update',
+      'delete',
+      'import',
+      'export',
+    ];
+    if (
+      departmentSlug === 'khach-hang' &&
+      user.isCustomerKpiAdmin === true &&
+      CUSTOMER_KPI_ACTIONS.includes(action)
+    ) {
+      return true;
+    }
+
     // Nếu user có role PM thì cho phép truy cập
     const isPM =
       Array.isArray(user.roles) &&

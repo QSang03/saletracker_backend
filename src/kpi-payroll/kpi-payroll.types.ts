@@ -73,6 +73,8 @@ export interface PayrollRowInput {
   values: Record<string, string | number | null>;
   cellFormulaOverrides?: Record<string, string>;
   isTelesale?: boolean;
+  /** Sale Admin: bỏ qua toàn bộ công thức KPI, tổng lương lấy từ ô fixed_salary. */
+  isSaleAdmin?: boolean;
   saleVisitTarget?: number | null;
 }
 
@@ -215,10 +217,32 @@ export const TARGET_DS_MONTH_COLUMN_LABEL = 'Ngưỡng DS tháng (Level)';
 /** Nhãn cũ lưu trong template/snapshot trước khi đổi tên cột (migrate khi đọc). */
 const LEGACY_TARGET_DS_MONTH_LABEL = 'Target DS tháng';
 
+export const FIXED_SALARY_COLUMN_KEY = 'fixed_salary';
+export const FIXED_SALARY_COLUMN_DEF: Omit<KpiPayrollColumn, 'colLetter'> = {
+  key: FIXED_SALARY_COLUMN_KEY,
+  label: 'Lương cố định (Sale Admin)',
+  group: 'Lương cố định',
+  sourceType: 'manual_input',
+  format: 'currency',
+  isSalaryOutput: true,
+  summable: true,
+  visible: true,
+  width: 165,
+  manualNote:
+    'Nhập tay cho nhân sự được đánh dấu Sale Admin — không áp dụng công thức KPI.',
+};
+
 export function normalizeColumnsWithLetters(
   columns: Array<Omit<KpiPayrollColumn, 'colLetter'> & { colLetter?: string }>,
 ): KpiPayrollColumn[] {
-  return columns.map((col, idx) => ({
+  // Template/snapshot cũ chưa có cột lương cố định → tự bổ sung ở cuối để
+  // không làm xô lệch thứ tự/địa chỉ các cột công thức hiện có.
+  const baseColumns = columns.some(
+    (col) => col.key === FIXED_SALARY_COLUMN_KEY,
+  )
+    ? columns
+    : [...columns, FIXED_SALARY_COLUMN_DEF];
+  return baseColumns.map((col, idx) => ({
     ...col,
     label:
       col.key === 'target_ds_month' &&

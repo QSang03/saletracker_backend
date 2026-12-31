@@ -227,7 +227,7 @@ async function runTests() {
   const masked = maskSheetResponseForAdmin(fakeAdminSheet);
   assert.equal(masked.privacyMode, 'admin_masked');
   const salaryCols = DEFAULT_KPI_COLUMNS.filter((c) => c.isSalaryOutput).map((c) => c.key);
-  assert.equal(salaryCols.length, 17, 'Expected 17 salary output columns masked');
+  assert.equal(salaryCols.length, 18, 'Expected 18 salary output columns masked');
   for (const key of salaryCols) {
     assert.equal(masked.rows[0].computedValues[key], null, `computedValues.${key} MUST be null for Admin`);
     assert.equal(masked.rows[0].syncedInputs[key] ?? null, null, `syncedInputs.${key} MUST be null for Admin`);
@@ -508,6 +508,51 @@ async function runTests() {
     tone: 'neutral',
     label: 'Bỏ qua',
   });
+
+  console.log('8. Testing Sale Admin fixed salary...');
+  const saleAdminEval = evaluatePayrollSheet({
+    columns: DEFAULT_KPI_COLUMNS,
+    params: DEFAULT_KPI_PARAMS,
+    salaryLevels: DEFAULT_SALARY_LEVELS_FALLBACK,
+    rows: [
+      {
+        ...DEFAULT_SAMPLE_SIMULATION_ROWS[0],
+        rowIndex: 0,
+        saleId: 301,
+        isSaleAdmin: true,
+        values: {
+          ...DEFAULT_SAMPLE_SIMULATION_ROWS[0].values,
+          employee_code: 'SA01',
+          full_name: 'Sale Admin Test',
+          fixed_salary: 15500000,
+        },
+      },
+      {
+        ...DEFAULT_SAMPLE_SIMULATION_ROWS[0],
+        rowIndex: 1,
+        saleId: 302,
+        isSaleAdmin: true,
+        values: {
+          ...DEFAULT_SAMPLE_SIMULATION_ROWS[0].values,
+          employee_code: 'SA02',
+          full_name: 'Sale Admin Empty',
+          fixed_salary: null,
+        },
+      },
+    ],
+  });
+  assert.equal(saleAdminEval.formulaErrors.length, 0, 'Sale Admin must evaluate without errors');
+  const saRow = saleAdminEval.rows[0];
+  closeTo(saRow.computedValues.fixed_salary, 15500000, 'Sale Admin fixed_salary');
+  closeTo(saRow.computedValues.monthly_total_income, 15500000, 'Sale Admin monthly_total_income = fixed_salary');
+  closeTo(saRow.computedValues.period_total_payout, 15500000, 'Sale Admin period_total_payout = fixed_salary');
+  assert.equal(saRow.computedValues.level_salary, 'Bỏ qua', 'Sale Admin level_salary is skipped');
+  assert.equal(saRow.computedValues.ds_pct, 'Bỏ qua', 'Sale Admin ds_pct is skipped');
+  assert.equal(saRow.computedValues.warning_status, 'Bỏ qua', 'Sale Admin warning_status is skipped');
+  assert.equal(saRow.appliedFormulas.monthly_total_income.formula, null, 'Sale Admin total income is a literal fixed value');
+  const saEmptyRow = saleAdminEval.rows[1];
+  assert.equal(saEmptyRow.computedValues.fixed_salary, null, 'Empty fixed salary stays null');
+  assert.equal(saEmptyRow.computedValues.monthly_total_income, null, 'Empty fixed salary leaves total income blank');
 
   console.log('ALL KPI PAYROLL BACKEND TESTS PASSED!');
 }

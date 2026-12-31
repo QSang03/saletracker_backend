@@ -349,6 +349,8 @@ export class KpiPayrollService {
       const synced = r.synced_inputs_json ?? {};
       const isTelesale =
         synced.__is_telesale === 1 || synced.__is_telesale === '1';
+      const isSaleAdmin =
+        synced.__is_sale_admin === 1 || synced.__is_sale_admin === '1';
       const rawSaleTarget = synced.__sale_visit_target;
       const saleVisitTarget =
         rawSaleTarget !== undefined &&
@@ -363,6 +365,7 @@ export class KpiPayrollService {
         values: this.mergeRowInputs(r, sheet.is_quarter_settlement),
         cellFormulaOverrides: r.cell_formula_overrides_json ?? {},
         isTelesale,
+        isSaleAdmin,
         saleVisitTarget,
       };
     });
@@ -1012,6 +1015,84 @@ export class KpiPayrollService {
       formulaErrors: scopedFormulaErrors,
       privacyMode: 'full_unmasked',
     };
+  }
+
+  /**
+   * Nhập/xóa Lương cố định cho nhân sự Sale Admin (Admin hoặc Quản lý phòng
+   * có phạm vi sale). Chỉ áp dụng cho kỳ Bản nháp.
+   */
+  async updateTeamFixedSalary(
+    period: string | undefined,
+    saleId: number,
+    fixedSalary: number | null,
+    user: KpiUser,
+  ): Promise<KpiPayrollSheetResponse> {
+    const roles = (user?.roles ?? [])
+      .map((role) =>
+        (typeof role === 'string' ? role : (role?.name ?? '')).toLowerCase(),
+      )
+      .filter(Boolean);
+    const isAdmin = roles.includes('admin');
+    const isManager =
+      roles.includes('manager') ||
+      roles.some((role) => role.startsWith('manager-'));
+    if (!isAdmin && !isManager) {
+      throw new ForbiddenException(
+        'Chỉ Admin hoặc Quản lý phòng được nhập lương cố định',
+      );
+    }
+    const periodMonth = this.normalizePeriod(period);
+    const scopedSaleIds = await this.resolveTeamPayrollScope(user);
+    if (
+      scopedSaleIds !== undefined &&
+      !scopedSaleIds.includes(Number(saleId))
+    ) {
+      throw new ForbiddenException(
+        'Nhân sự không thuộc phạm vi phòng ban bạn quản lý',
+      );
+    }
+    const sheet = await this.sheetRepo.findOne({
+      where: { period_month: periodMonth },
+    });
+    if (!sheet) {
+      throw new NotFoundException(`Không tìm thấy bảng lương kỳ ${periodMonth}`);
+    }
+    if (sheet.status === KpiPayrollSheetStatus.FINALIZED) {
+      throw new BadRequestException(
+        `Kỳ ${periodMonth} đã chốt — cần mở lại trước khi sửa lương cố định.`,
+      );
+    }
+    const rows = await this.rowRepo.find({
+      where: { sheet_id: sheet.id },
+      order: { employee_code: 'ASC', id: 'ASC' },
+    });
+    const targetRow = rows.find((row) => Number(row.sale_id) === Number(saleId));
+    if (!targetRow) {
+      throw new NotFoundException(
+        `Không tìm thấy nhân sự saleId=${saleId} trong kỳ ${periodMonth}`,
+      );
+    }
+    const synced = targetRow.synced_inputs_json ?? {};
+    const isSaleAdmin =
+      synced.__is_sale_admin === 1 || synced.__is_sale_admin === '1';
+    if (!isSaleAdmin) {
+      throw new BadRequestException(
+        'Chỉ nhập lương cố định cho nhân sự được đánh dấu Sale Admin',
+      );
+    }
+    const manual = { ...(targetRow.manual_inputs_json ?? {}) };
+    if (fixedSalary === null || fixedSalary === undefined) {
+      delete manual.fixed_salary;
+    } else {
+      const amount = Number(fixedSalary);
+      if (!Number.isFinite(amount) || amount < 0) {
+        throw new BadRequestException('Lương cố định phải là số >= 0');
+      }
+      manual.fixed_salary = amount;
+    }
+    targetRow.manual_inputs_json = manual;
+    await this.rowRepo.save(targetRow);
+    return this.getTeamSheet(periodMonth, user);
   }
 
   async syncAdminSheet(period?: string): Promise<KpiPayrollSheetResponse> {
