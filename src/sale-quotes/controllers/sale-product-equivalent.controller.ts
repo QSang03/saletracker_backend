@@ -1,13 +1,13 @@
 import {
   BadRequestException, Body, CanActivate, Controller, DefaultValuePipe, ExecutionContext,
-  ForbiddenException, Get, Injectable, ParseIntPipe, Post, Query, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
+  ForbiddenException, Get, Injectable, ParseIntPipe, Post, Query, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { hasPMRole } from '../../common/utils/user-permission.helper';
 import { AuthenticatedRequest } from '../types/auth-user.type';
-import { isAdminUser, isViewOnlyUser } from '../utils/entity-access.util';
+import { getUserId, isAdminUser, isViewOnlyUser } from '../utils/entity-access.util';
 import { catalogItem, extractSpecs, isOutOfStock, productText, profileFor } from '../utils/equivalent-specs';
 import { SaleEquivalentAiService, compareKnown, summarize } from '../services/sale-equivalent-ai.service';
 import { SaleEquivalentCatalogService } from '../services/sale-equivalent-catalog.service';
@@ -71,7 +71,7 @@ export class SaleProductEquivalentController {
 
   @UseGuards(QuoteEquivalentReadGuard)
   @Get('evaluate/stream')
-  async evaluateStream(@Query('query') value: unknown, @Res() response: Response) {
+  async evaluateStream(@Query('query') value: unknown, @Res() response: Response, @Req() req: AuthenticatedRequest) {
     const query = searchText(value);
     const cancellation = new AbortController();
     const onClose = () => cancellation.abort();
@@ -98,7 +98,7 @@ export class SaleProductEquivalentController {
       const excluded = original ? (await this.pm.forSource(original.productCode)).map((pair) => pair.replacementCode) : [];
       const result = await this.ai.search(query, original, excluded, cancellation.signal, (progress) => {
         send('progress', progress);
-      });
+      }, String(getUserId(req.user)));
       send('complete', result);
     } catch (error) {
       if (!cancellation.signal.aborted) {
@@ -113,7 +113,7 @@ export class SaleProductEquivalentController {
 
   @UseGuards(QuoteEquivalentReadGuard)
   @Post('evaluate')
-  async evaluate(@Body('query') value: unknown, @Res({ passthrough: true }) response: Response) {
+  async evaluate(@Body('query') value: unknown, @Res({ passthrough: true }) response: Response, @Req() req: AuthenticatedRequest) {
     const query = searchText(value);
     const cancellation = new AbortController();
     const onClose = () => cancellation.abort();
@@ -121,7 +121,7 @@ export class SaleProductEquivalentController {
     try {
       const original = (await this.catalog.resolve(query))?.product;
       const excluded = original ? (await this.pm.forSource(original.productCode)).map((pair) => pair.replacementCode) : [];
-      return await this.ai.search(query, original, excluded, cancellation.signal);
+      return await this.ai.search(query, original, excluded, cancellation.signal, undefined, String(getUserId(req.user)));
     } finally {
       response.off('close', onClose);
     }

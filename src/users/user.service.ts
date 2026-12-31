@@ -117,6 +117,8 @@ export class UserService {
       'user.zaloGender',
       'user.isBlock',
       'user.isTelesale',
+      'user.isSaleAdmin',
+      'user.isCustomerKpiAdmin',
       'user.lastOnlineAt',
       'department.id',
       'department.name',
@@ -148,6 +150,28 @@ export class UserService {
     });
   }
 
+  /**
+   * Cờ quyền mới nhất đọc thẳng DB cho JwtStrategy — tránh phải đăng nhập lại
+   * khi admin vừa cấp/thu quyền KPI khách hàng hoặc đổi flag nhân sự.
+   */
+  async getFreshAccessFlags(userId: number): Promise<{
+    isCustomerKpiAdmin: boolean;
+    isSaleAdmin: boolean;
+    isTelesale: boolean;
+  } | null> {
+    if (!Number.isInteger(userId) || userId <= 0) return null;
+    const row = await this.userRepo.findOne({
+      where: { id: userId, deletedAt: IsNull() },
+      select: ['id', 'isCustomerKpiAdmin', 'isSaleAdmin', 'isTelesale'],
+    });
+    if (!row) return null;
+    return {
+      isCustomerKpiAdmin: row.isCustomerKpiAdmin === true,
+      isSaleAdmin: row.isSaleAdmin === true,
+      isTelesale: row.isTelesale === true,
+    };
+  }
+
   async findOneWithDetails(id: number): Promise<User | null> {
     if (isNaN(id) || !Number.isInteger(id) || id <= 0) {
       throw new BadRequestException('Invalid user ID');
@@ -177,6 +201,7 @@ export class UserService {
         id: true,
         username: true,
         password: true,
+        isCustomerKpiAdmin: true,
         roles: {
           id: true,
           name: true,
@@ -336,6 +361,8 @@ export class UserService {
       isAutoReplyEnabled: updateData.isAutoReplyEnabled,
       // Đánh dấu telesale — loại tiêu chí KPI "Support Khách / Thăm hỏi" khi chấm.
       isTelesale: updateData.isTelesale,
+      // Đánh dấu sale admin — lương cố định nhập tay trên bảng lương.
+      isSaleAdmin: updateData.isSaleAdmin,
     };
 
     // Xử lý refresh token
@@ -1407,6 +1434,7 @@ export class UserService {
           zaloLinkStatus: true,
           zaloName: true,
           avatarZalo: true,
+          isCustomerKpiAdmin: true,
           lastLogin: true,
           refreshToken: true, // Include refresh token
           roles: {

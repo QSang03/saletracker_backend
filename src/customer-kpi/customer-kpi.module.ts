@@ -52,8 +52,10 @@ import { CustomerKpiTargetsController } from './customer-kpi-targets.controller'
 import { ApprovalRequestsController } from './approval-requests.controller';
 import { KpiCriterionOverridesController } from './kpi-criterion-overrides.controller';
 import { NkmMappingController } from './nkm-mapping.controller';
+import { CustomerKpiPermissionsController } from './customer-kpi-permissions.controller';
 import { CustomersService } from './customers.service';
 import { CustomerAssignmentsService } from './customer-assignments.service';
+import { CustomerKpiPermissionsService } from './customer-kpi-permissions.service';
 import { CustomerKpiScoringService } from './customer-kpi-scoring.service';
 import { CustomerKpiReportsService } from './customer-kpi-reports.service';
 import { CustomerKpiDefinitionsService } from './customer-kpi-definitions.service';
@@ -148,12 +150,14 @@ import { SalaryLevelsModule } from '../salary_levels/salary_levels.module';
     ApprovalRequestsController,
     KpiCriterionOverridesController,
     NkmMappingController,
+    CustomerKpiPermissionsController,
   ],
   providers: [
     CustomerAppointmentsService,
     ZaloPythonApiClient,
     CustomersService,
     CustomerAssignmentsService,
+    CustomerKpiPermissionsService,
     CustomerKpiScoringService,
     CustomerKpiReportsService,
     CustomerKpiDefinitionsService,

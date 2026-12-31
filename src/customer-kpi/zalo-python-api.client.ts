@@ -246,6 +246,7 @@ export class ZaloPythonApiClient {
 
   async stepSaleEquivalents(payload: {
     original: { query: string; catalog: unknown };
+    request_id: string;
     excluded_codes: string[];
     history: SaleEquivalentToolExchange[];
     allow_search: boolean;

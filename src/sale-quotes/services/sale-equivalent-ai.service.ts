@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SaleEquivalentProgress, SaleEquivalentToolCall, SaleEquivalentToolExchange, ZaloPythonApiClient } from '../../customer-kpi/zalo-python-api.client';
 import { Product } from '../../products/product.entity';
@@ -12,6 +13,7 @@ const FINAL_TURN_WINDOW_MS = 100000;
 const MAX_DETAIL_PRODUCTS = 5;
 const MAX_WEB_QUERIES = 8;
 const DETAIL_TEXT_LENGTH = 2500;
+const MAX_CONCURRENT_SEARCHES_PER_USER = 2;
 
 function parseSearchArguments(call: SaleEquivalentToolCall): EquivalentCatalogQuery {
   const args = JSON.parse(call.arguments);
@@ -155,11 +157,26 @@ function groundedComparisons(
 @Injectable()
 export class SaleEquivalentAiService {
   private readonly logger = new Logger(SaleEquivalentAiService.name);
+  private readonly activeSearchesByUser = new Map<string, number>();
+  private readonly inFlightSearches = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly catalog: SaleCatalogService,
     private readonly pythonApi: ZaloPythonApiClient,
   ) {}
+
+  private async waitForSharedSearch<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) throw signal.reason ?? new Error('Search cancelled');
+    return await new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new Error('Search cancelled'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+        (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+      );
+    });
+  }
 
   async search(
     query: string,
@@ -167,10 +184,42 @@ export class SaleEquivalentAiService {
     excluded: string[],
     requestSignal?: AbortSignal,
     onProgress?: (progress: SaleEquivalentProgress) => void,
+    userKey = "anonymous",
+  ) {
+    const searchKey = [userKey, normalized(query), original?.id ?? original?.productCode ?? 'unresolved'].join('|');
+    const existing = this.inFlightSearches.get(searchKey);
+    if (existing) return this.waitForSharedSearch(existing, requestSignal);
+
+    const promise = this.executeSearch(query, original, excluded, requestSignal, onProgress, userKey);
+    this.inFlightSearches.set(searchKey, promise);
+    try {
+      return await this.waitForSharedSearch(promise, requestSignal);
+    } finally {
+      if (this.inFlightSearches.get(searchKey) === promise) this.inFlightSearches.delete(searchKey);
+    }
+  }
+
+  private async executeSearch(
+    query: string,
+    original: Product | undefined,
+    excluded: string[],
+    requestSignal?: AbortSignal,
+    onProgress?: (progress: SaleEquivalentProgress) => void,
+    userKey = "anonymous",
   ) {
     const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
     const closeSearchAt = performance.now() + SEARCH_TIMEOUT_MS - FINAL_TURN_WINDOW_MS;
     const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
+    while ((this.activeSearchesByUser.get(userKey) ?? 0) >= MAX_CONCURRENT_SEARCHES_PER_USER) {
+      await delay(100, undefined, { signal });
+    }
+    this.activeSearchesByUser.set(userKey, (this.activeSearchesByUser.get(userKey) ?? 0) + 1);
+    const releaseSearchSlot = () => {
+      const active = (this.activeSearchesByUser.get(userKey) ?? 1) - 1;
+      if (active <= 0) this.activeSearchesByUser.delete(userKey);
+      else this.activeSearchesByUser.set(userKey, active);
+    };
+    const requestId = randomUUID();
     const history: SaleEquivalentToolExchange[] = [];
     const discovered = new Map<number, Product>();
     const detailed = new Set<number>();
@@ -193,6 +242,7 @@ export class SaleEquivalentAiService {
           !finishWithExistingProducts && !(discovered.size && performance.now() >= closeSearchAt);
         const response = await this.pythonApi.stepSaleEquivalents({
           original: source,
+          request_id: requestId,
           excluded_codes: excludedCodes.slice(0, 100),
           history,
           allow_search: allowSearch,
@@ -364,6 +414,8 @@ export class SaleEquivalentAiService {
       this.logger.warn('AI tìm sản phẩm tương đương dừng khi hết ngân sách bước hoặc retry.');
     } catch {
       if (!requestSignal?.aborted) this.logger.warn('Không nhận được đánh giá hợp lệ từ API Python hoặc tra cứu S1 lỗi.');
+    } finally {
+      releaseSearchSlot();
     }
     return { status: stepTimedOut || timeout.aborted ? 'timeout' as const : 'unavailable' as const, data: [], progress };
   }

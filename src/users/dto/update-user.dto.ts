@@ -54,6 +54,11 @@ export class UpdateUserDto {
   @IsBoolean()
   isTelesale?: boolean;
 
+  /** Đánh dấu sale admin — hưởng lương cố định nhập tay trên bảng lương. */
+  @IsOptional()
+  @IsBoolean()
+  isSaleAdmin?: boolean;
+
   @IsOptional()
   @IsString()
   employeeCode?: string | null;

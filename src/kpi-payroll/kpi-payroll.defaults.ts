@@ -1,4 +1,5 @@
 import {
+  FIXED_SALARY_COLUMN_DEF,
   KpiPayrollColumn,
   KpiPayrollParam,
   PayrollRowInput,
@@ -822,6 +823,8 @@ const RAW_DEFAULT_COLUMNS: Omit<KpiPayrollColumn, 'colLetter'>[] = [
     visible: true,
     width: 155,
   },
+  // AX: Lương cố định cho nhân sự được đánh dấu Sale Admin
+  FIXED_SALARY_COLUMN_DEF,
 ];
 
 export const DEFAULT_KPI_COLUMNS: KpiPayrollColumn[] =

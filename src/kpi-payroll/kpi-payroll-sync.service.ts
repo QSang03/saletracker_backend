@@ -453,6 +453,7 @@ export class KpiPayrollSyncService {
           : null;
 
       const isTelesale = user.isTelesale === true;
+      const isSaleAdmin = user.isSaleAdmin === true;
       let saleVisitTarget: number | null = null;
       if (!isTelesale) {
         const vt = visitTargetBySale.get(saleId);
@@ -505,6 +506,7 @@ export class KpiPayrollSyncService {
           prev_2m_key_bonus: round2(prev2mKeyBonus),
           prev_under_70_months: prevUnder70,
           __is_telesale: isTelesale ? 1 : 0,
+          __is_sale_admin: isSaleAdmin ? 1 : 0,
           __sale_visit_target: saleVisitTarget,
         },
       });

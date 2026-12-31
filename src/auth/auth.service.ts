@@ -116,6 +116,7 @@ export class AuthService {
       zaloName: updatedUser.zaloName,
       avatarZalo: updatedUser.avatarZalo,
       isAdmin, // Flag đặc biệt cho admin
+      isCustomerKpiAdmin: updatedUser.isCustomerKpiAdmin === true,
       roles:
         updatedUser.roles?.map((role) => ({
           id: role.id,
@@ -199,6 +200,7 @@ export class AuthService {
         zaloLinkStatus: updatedUser.zaloLinkStatus,
         zaloName: updatedUser.zaloName,
         avatarZalo: updatedUser.avatarZalo,
+        isCustomerKpiAdmin: updatedUser.isCustomerKpiAdmin === true,
         departments,
       },
     };
@@ -320,6 +322,7 @@ export class AuthService {
       zaloName: user.zaloName,
       avatarZalo: user.avatarZalo,
       isAdmin, // Flag đặc biệt cho admin
+      isCustomerKpiAdmin: user.isCustomerKpiAdmin === true,
       roles:
         user.roles?.map((role) => ({
           id: role.id,
@@ -435,6 +438,7 @@ export class AuthService {
       zaloName: user.zaloName,
       avatarZalo: user.avatarZalo,
       isAdmin, // Flag đặc biệt cho admin
+      isCustomerKpiAdmin: user.isCustomerKpiAdmin === true,
       roles:
         user.roles?.map((role) => ({
           id: role.id,
@@ -541,6 +545,7 @@ export class AuthService {
       zaloName: user.zaloName,
       avatarZalo: user.avatarZalo,
       isAdmin, // Flag đặc biệt cho admin
+      isCustomerKpiAdmin: user.isCustomerKpiAdmin === true,
       roles:
         user.roles?.map((role) => ({
           id: role.id,

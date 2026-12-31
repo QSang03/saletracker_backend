@@ -243,9 +243,13 @@ export class CustomersService {
   }
 
   private lowerRoles(user: any): string[] {
-    return (user?.roles || []).map((r: any) =>
+    const roles = (user?.roles || []).map((r: any) =>
       (typeof r === 'string' ? r : r?.name || '').toLowerCase(),
     );
+    // Quyền KPI khách hàng do Admin cấp riêng → hành xử như admin trong module
+    // danh sách khách hàng (xem/sửa/thêm/xoá/nạp Excel toàn công ty).
+    if (user?.isCustomerKpiAdmin === true) roles.unshift('admin');
+    return roles;
   }
 
   /**
@@ -295,6 +299,7 @@ export class CustomersService {
     );
     const lower = roleNames.map((r) => r.toLowerCase());
     if (
+      user?.isCustomerKpiAdmin === true ||
       lower.includes('admin') ||
       lower.includes('view') ||
       lower.includes('pm-khach-hang')
@@ -324,6 +329,8 @@ export class CustomersService {
    * `scopeUserIds`; sale chỉ thao tác trên chính mình).
    */
   private managerDepartmentSlugs(user: any): string[] | undefined {
+    // Admin / quyền KPI khách hàng được cấp riêng không bị giới hạn phòng ban.
+    if (user?.isCustomerKpiAdmin === true) return undefined;
     if (!this.kpiScope.isManager(user)) return undefined;
     return this.kpiScope.managedDepartmentSlugs(user);
   }

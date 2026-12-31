@@ -11,6 +11,8 @@ export interface KpiSaleInfo {
   employeeCode: string | null;
   /** Đánh dấu telesale — Tiến độ gặp khách force-exempt (status 'exempt'). */
   isTelesale: boolean;
+  /** Đánh dấu sale admin — hưởng lương cố định trên bảng lương. */
+  isSaleAdmin: boolean;
 }
 
 /**
@@ -33,7 +35,13 @@ export class KpiSaleDirectoryService {
     if (saleIds.length === 0) return result;
     const users = await this.userRepo
       .createQueryBuilder('u')
-      .select(['u.id', 'u.fullName', 'u.employeeCode', 'u.isTelesale'])
+      .select([
+        'u.id',
+        'u.fullName',
+        'u.employeeCode',
+        'u.isTelesale',
+        'u.isSaleAdmin',
+      ])
       .where('u.id IN (:...ids)', { ids: saleIds })
       .andWhere('u.deletedAt IS NULL')
       .getMany();
@@ -43,6 +51,7 @@ export class KpiSaleDirectoryService {
         fullName: user.fullName ?? `User #${user.id}`,
         employeeCode: user.employeeCode ?? null,
         isTelesale: user.isTelesale === true,
+        isSaleAdmin: user.isSaleAdmin === true,
       });
     }
     return result;

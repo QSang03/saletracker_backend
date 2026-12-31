@@ -5,6 +5,7 @@ import {
 } from './kpi-payroll.defaults';
 import {
   AppliedCellFormula,
+  FIXED_SALARY_COLUMN_KEY,
   KpiPayrollColumn,
   KpiPayrollParam,
   KpiPayrollRowDto,
@@ -31,6 +32,18 @@ const VISIT_COLUMN_KEYS = new Set([
   'visited_customers',
   'visit_pct',
   'visit_bonus',
+]);
+
+const SALE_ADMIN_TOTAL_COLUMN_KEYS = new Set([
+  'monthly_total_income',
+  'period_total_payout',
+]);
+
+const SALE_ADMIN_PASSTHROUGH_COLUMN_KEYS = new Set([
+  'employee_code',
+  'full_name',
+  'team_name',
+  'is_quarter_settlement',
 ]);
 
 export function normalizeFormulaString(raw: string): string {
@@ -132,6 +145,43 @@ export function evaluatePayrollSheet(
     const cellValues: (string | number | null)[] = [];
 
     for (const col of columns) {
+      // SALE ADMIN: không tính lương theo công thức KPI. Toàn bộ cột KPI thành
+      // "Bỏ qua"; chỉ ô Lương cố định nhập tay quyết định Tổng thu nhập tháng
+      // và Tổng chi trả kỳ.
+      if (rowInput.isSaleAdmin) {
+        if (
+          col.key === FIXED_SALARY_COLUMN_KEY ||
+          SALE_ADMIN_TOTAL_COLUMN_KEYS.has(col.key)
+        ) {
+          const fixedCol =
+            columns.find((c) => c.key === FIXED_SALARY_COLUMN_KEY) ?? col;
+          const value = toCellPrimitive(
+            rowInput.values?.[FIXED_SALARY_COLUMN_KEY],
+            fixedCol,
+          );
+          cellValues.push(value);
+          applied[col.key] = {
+            formula: null,
+            isOverride: false,
+            colLetter: col.colLetter,
+          };
+        } else if (SALE_ADMIN_PASSTHROUGH_COLUMN_KEYS.has(col.key)) {
+          cellValues.push(toCellPrimitive(rowInput.values?.[col.key], col));
+          applied[col.key] = {
+            formula: null,
+            isOverride: false,
+            colLetter: col.colLetter,
+          };
+        } else {
+          cellValues.push('="Bỏ qua"');
+          applied[col.key] = {
+            formula: '="Bỏ qua"',
+            isOverride: false,
+            colLetter: col.colLetter,
+          };
+        }
+        continue;
+      }
       const overrideRaw = overrides[col.key];
       if (typeof overrideRaw === 'string' && overrideRaw.trim() !== '') {
         const formula = normalizeFormulaString(overrideRaw);
